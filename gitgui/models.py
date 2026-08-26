@@ -1,0 +1,161 @@
+# -*- coding: utf-8 -*-
+"""Qt 모델 + 커밋 그래프 레인(lane) 계산."""
+from __future__ import annotations
+
+import datetime as _dt
+
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
+
+
+# --------------------------------------------------------------------- graph
+def build_graph(commits: list) -> int:
+    """commits(list[Commit], 최신 -> 과거 순서)에 그래프 배치 정보를 채운다.
+
+    각 Commit 에 추가되는 속성:
+      lane          : 노드가 그려질 컬럼
+      passthru      : 이 행을 세로로 통과하는 (노드와 무관한) 컬럼 목록
+      child_lanes   : 위쪽(자식)에서 이 노드로 들어오는 컬럼 목록
+      parent_lanes  : 이 노드에서 아래쪽(부모)으로 나가는 컬럼 목록
+    반환값: 전체에서 사용된 최대 컬럼 수(+1) — 그래프 폭 계산용.
+    """
+    lanes = []          # lanes[col] = 다음에 이 컬럼에서 만나길 기대하는 커밋 해시 (또는 None)
+    max_idx = 0
+
+    def alloc():
+        for idx, v in enumerate(lanes):
+            if v is None:
+                return idx
+        lanes.append(None)
+        return len(lanes) - 1
+
+    for c in commits:
+        # 1) 이 커밋이 앉을 컬럼
+        my = [i for i, v in enumerate(lanes) if v == c.hash]
+        node = my[0] if my else alloc()
+        c.lane = node
+        c.child_lanes = [x for x in my if x != node]
+
+        # 2) 노드와 무관하게 위→아래로 지나가는 레인
+        c.passthru = [i for i, v in enumerate(lanes)
+                      if v is not None and i != node and v != c.hash]
+
+        # 3) 내 레인들을 비우고 부모로 채운다
+        for i in my:
+            lanes[i] = None
+        if node < len(lanes):
+            lanes[node] = None
+        c.parent_lanes = []
+        for pi, p in enumerate(c.parents):
+            existing = [i for i, v in enumerate(lanes) if v == p]
+            if existing:
+                col = existing[0]
+            elif pi == 0 and lanes[node] is None:
+                col = node
+                lanes[node] = p
+            else:
+                col = alloc()
+                lanes[col] = p
+            if col not in c.parent_lanes:
+                c.parent_lanes.append(col)
+
+        while lanes and lanes[-1] is None:
+            lanes.pop()
+        row_max = max([node, len(lanes) - 1] + c.parent_lanes + c.passthru + c.child_lanes)
+        max_idx = max(max_idx, row_max)
+    return max_idx + 1
+
+
+# -------------------------------------------------------------- log model
+class LogModel(QAbstractTableModel):
+    COLS = ["그래프 / 메시지", "작성자", "날짜", "커밋"]
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._commits: list = []
+        self.graph_width = 1
+
+    def set_commits(self, commits: list):
+        self.beginResetModel()
+        self._commits = commits
+        self.graph_width = build_graph(commits)
+        self.endResetModel()
+
+    def commit_at(self, row: int):
+        if 0 <= row < len(self._commits):
+            return self._commits[row]
+        return None
+
+    # Qt API
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._commits)
+
+    def columnCount(self, parent=QModelIndex()):
+        return len(self.COLS)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if role == Qt.DisplayRole and orientation == Qt.Horizontal:
+            return self.COLS[section]
+        return None
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        c = self._commits[index.row()]
+        col = index.column()
+        if role == Qt.DisplayRole:
+            if col == 0:
+                return c.subject
+            if col == 1:
+                return c.author_name
+            if col == 2:
+                return _dt.datetime.fromtimestamp(c.when).strftime("%Y-%m-%d %H:%M")
+            if col == 3:
+                return c.short
+        if role == Qt.UserRole:
+            return c
+        return None
+
+
+# ----------------------------------------------------- file-change model
+class FileChangeModel(QAbstractTableModel):
+    COLS = ["", "경로"]
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._items: list = []
+
+    def set_items(self, items: list):
+        self.beginResetModel()
+        self._items = items
+        self.endResetModel()
+
+    def item_at(self, row: int):
+        if 0 <= row < len(self._items):
+            return self._items[row]
+        return None
+
+    def paths(self, rows):
+        return [self._items[r].path for r in rows if 0 <= r < len(self._items)]
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._items)
+
+    def columnCount(self, parent=QModelIndex()):
+        return len(self.COLS)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if role == Qt.DisplayRole and orientation == Qt.Horizontal:
+            return self.COLS[section]
+        return None
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        fc = self._items[index.row()]
+        if role == Qt.DisplayRole:
+            if index.column() == 0:
+                return fc.display_status
+            return fc.path if not fc.orig_path else f"{fc.orig_path} → {fc.path}"
+        if role == Qt.UserRole:
+            return fc
+        return None

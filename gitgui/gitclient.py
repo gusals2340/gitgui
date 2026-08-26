@@ -1,0 +1,422 @@
+# -*- coding: utf-8 -*-
+"""git 실행 파일을 subprocess로 감싼 얇은 클라이언트.
+
+- 모든 호출은 `git -c core.quotepath=false ...` 로 실행해 한글 파일명이 깨지지 않게 한다.
+- 표준출력은 utf-8(errors='replace')로 디코드한다.
+- 결과는 되도록 dataclass 로 돌려준다. UI 레이어는 git 명령어 문자열을 몰라도 되게.
+- 오래 걸리는 네트워크 작업(fetch/pull/push)도 여기서는 그냥 blocking 으로 두고,
+  호출하는 쪽(workers.py)에서 스레드로 돌린다.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+from dataclasses import dataclass, field
+from typing import Optional
+
+# Windows 에서 콘솔 창이 깜빡이지 않도록
+_NO_WINDOW = 0
+if os.name == "nt":
+    _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+_UNIT = "\x1f"   # 필드 구분자
+_REC = "\x1e"    # 레코드 구분자
+
+
+class GitError(RuntimeError):
+    """git 명령이 0이 아닌 종료코드를 냈을 때."""
+
+    def __init__(self, args, returncode, stdout, stderr):
+        self.args = args
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+        msg = stderr.strip() or stdout.strip() or f"git {' '.join(args)} 실패 (코드 {returncode})"
+        super().__init__(msg)
+
+
+@dataclass
+class FileChange:
+    path: str
+    # 인덱스(스테이지) 상태 / 워킹트리 상태. git status 의 XY 코드.
+    index_status: str = " "
+    work_status: str = " "
+    orig_path: Optional[str] = None   # rename 원본
+    staged: bool = False              # 이 항목이 '스테이지됨' 목록에 속하는지
+    conflicted: bool = False
+
+    @property
+    def display_status(self) -> str:
+        if self.conflicted:
+            return "충돌"
+        code = self.index_status if self.staged else self.work_status
+        return {
+            "M": "수정", "A": "추가", "D": "삭제", "R": "이름변경",
+            "C": "복사", "?": "추적안함", "!": "무시됨", "T": "타입변경",
+        }.get(code.strip(), code.strip() or "?")
+
+
+@dataclass
+class Commit:
+    hash: str
+    short: str
+    parents: list = field(default_factory=list)
+    author_name: str = ""
+    author_email: str = ""
+    when: int = 0            # author time, epoch seconds
+    refs: str = ""           # " (HEAD -> master, origin/master)"
+    subject: str = ""
+    # 그래프 배치 결과(LogModel 이 채운다)
+    lane: int = 0
+    lanes_in: list = field(default_factory=list)   # 이 행을 지나가는 (lane, child_lane) 연결
+    lanes_out: list = field(default_factory=list)
+
+
+@dataclass
+class Ref:
+    name: str          # 표시용 짧은 이름 (master, origin/master, v1.0)
+    full: str          # refs/heads/master ...
+    kind: str          # local | remote | tag
+    target: str        # 커밋 해시
+    upstream: str = ""
+    ahead: int = 0
+    behind: int = 0
+    is_head: bool = False
+
+
+@dataclass
+class RepoStatus:
+    branch: str = "(detached)"
+    upstream: str = ""
+    ahead: int = 0
+    behind: int = 0
+    staged: list = field(default_factory=list)      # list[FileChange]
+    unstaged: list = field(default_factory=list)    # list[FileChange]
+    conflicts: list = field(default_factory=list)   # list[FileChange]
+
+    @property
+    def clean(self) -> bool:
+        return not (self.staged or self.unstaged or self.conflicts)
+
+
+class GitClient:
+    def __init__(self, workdir: str):
+        self.workdir = os.path.abspath(workdir)
+
+    # ------------------------------------------------------------------ core
+    def _run(self, *args, check=True, stdin_text=None) -> str:
+        cmd = ["git", "-c", "core.quotepath=false", "-c", "color.ui=false", *args]
+        proc = subprocess.run(
+            cmd, cwd=self.workdir, input=stdin_text,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            encoding="utf-8", errors="replace",
+            creationflags=_NO_WINDOW,
+        )
+        if check and proc.returncode != 0:
+            raise GitError(list(args), proc.returncode, proc.stdout, proc.stderr)
+        return proc.stdout
+
+    def run_raw(self, args, stdin_text=None):
+        """UI 에서 임의 명령을 돌리고 (성공여부, 출력) 을 받고 싶을 때."""
+        try:
+            out = self._run(*args, stdin_text=stdin_text)
+            return True, out
+        except GitError as e:
+            return False, f"{e}\n{e.stdout}"
+
+    # -------------------------------------------------------------- discovery
+    @staticmethod
+    def find_repo(path: str) -> Optional[str]:
+        path = os.path.abspath(path)
+        try:
+            out = subprocess.run(
+                ["git", "rev-parse", "--show-toplevel"],
+                cwd=path, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                encoding="utf-8", errors="replace", creationflags=_NO_WINDOW,
+            )
+            if out.returncode == 0:
+                return out.stdout.strip()
+        except FileNotFoundError:
+            raise
+        return None
+
+    # ------------------------------------------------------------------ status
+    def status(self) -> RepoStatus:
+        out = self._run("status", "--porcelain=v2", "--branch", "-z")
+        st = RepoStatus()
+        tokens = out.split("\0")
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if not tok:
+                i += 1
+                continue
+            if tok.startswith("# branch.head"):
+                st.branch = tok.split(" ", 2)[2]
+            elif tok.startswith("# branch.upstream"):
+                st.upstream = tok.split(" ", 2)[2]
+            elif tok.startswith("# branch.ab"):
+                # "# branch.ab +1 -2"
+                parts = tok.split()
+                for p in parts[2:]:
+                    if p.startswith("+"):
+                        st.ahead = int(p[1:])
+                    elif p.startswith("-"):
+                        st.behind = int(p[1:])
+            elif tok.startswith("1 ") or tok.startswith("2 "):
+                # ordinary / renamed change
+                #  "1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>"
+                #  "2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>"  (+ 다음 토큰이 orig path)
+                fields = tok.split(" ")
+                xy = fields[1]
+                renamed = tok.startswith("2 ")
+                path = fields[-1] if not renamed else fields[-1]
+                orig = None
+                if renamed:
+                    orig = tokens[i + 1]
+                    i += 1
+                idx_s, work_s = xy[0], xy[1]
+                if idx_s not in " .":
+                    st.staged.append(FileChange(path, idx_s, work_s, orig, staged=True))
+                if work_s not in " .":
+                    st.unstaged.append(FileChange(path, idx_s, work_s, orig, staged=False))
+            elif tok.startswith("u "):
+                # unmerged (conflict): "u <xy> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>"
+                fields = tok.split(" ")
+                path = fields[-1]
+                fc = FileChange(path, "U", "U", conflicted=True)
+                st.conflicts.append(fc)
+            elif tok.startswith("? "):
+                st.unstaged.append(FileChange(tok[2:], "?", "?", staged=False))
+            elif tok.startswith("! "):
+                pass  # ignored
+            i += 1
+        return st
+
+    # ------------------------------------------------------------------- log
+    def log(self, limit=800, all_refs=True, rev_range=None) -> list:
+        fmt = _UNIT.join(["%H", "%h", "%P", "%an", "%ae", "%at", "%D", "%s"]) + _REC
+        args = ["log", f"--pretty=format:{fmt}", f"-n{limit}", "--date-order"]
+        if all_refs and not rev_range:
+            args.append("--all")
+        if rev_range:
+            args.append(rev_range)
+        out = self._run(*args)
+        commits = []
+        for rec in out.split(_REC):
+            rec = rec.strip("\n")
+            if not rec:
+                continue
+            h, sh, par, an, ae, at, refs, sub = rec.split(_UNIT)
+            commits.append(Commit(
+                hash=h, short=sh,
+                parents=par.split() if par else [],
+                author_name=an, author_email=ae,
+                when=int(at) if at else 0,
+                refs=refs, subject=sub,
+            ))
+        return commits
+
+    # ------------------------------------------------------------------ refs
+    def refs(self) -> list:
+        fmt = _UNIT.join([
+            "%(refname)", "%(refname:short)", "%(objectname)",
+            "%(upstream:short)", "%(HEAD)", "%(upstream:track)",
+        ])
+        out = self._run(
+            "for-each-ref", f"--format={fmt}",
+            "refs/heads", "refs/remotes", "refs/tags",
+        )
+        result = []
+        for line in out.splitlines():
+            if not line.strip():
+                continue
+            full, short, oid, upstream, head, track = (line.split(_UNIT) + [""] * 6)[:6]
+            if full.startswith("refs/heads/"):
+                kind = "local"
+            elif full.startswith("refs/remotes/"):
+                kind = "remote"
+            elif full.startswith("refs/tags/"):
+                kind = "tag"
+            else:
+                kind = "other"
+            ahead = behind = 0
+            if track:
+                # "[ahead 1, behind 2]" / "[ahead 3]" / "[behind 4]" / "[gone]"
+                for piece in track.strip("[]").split(", "):
+                    if piece.startswith("ahead "):
+                        ahead = int(piece[6:])
+                    elif piece.startswith("behind "):
+                        behind = int(piece[7:])
+            if kind == "remote" and short.endswith("/HEAD"):
+                continue
+            result.append(Ref(
+                name=short, full=full, kind=kind, target=oid,
+                upstream=upstream, ahead=ahead, behind=behind,
+                is_head=(head == "*"),
+            ))
+        return result
+
+    def stashes(self) -> list:
+        out = self._run("stash", "list", "--pretty=format:%gd%x1f%s")
+        res = []
+        for line in out.splitlines():
+            if _UNIT in line:
+                ref, subject = line.split(_UNIT, 1)
+                res.append((ref, subject))
+        return res
+
+    def remotes(self) -> list:
+        return [l for l in self._run("remote").splitlines() if l.strip()]
+
+    # ------------------------------------------------------------------ diff
+    def diff(self, path: str, staged: bool, conflicted: bool = False) -> str:
+        if conflicted:
+            return self._run("diff", "--", path, check=False)
+        if staged:
+            return self._run("diff", "--cached", "--", path, check=False)
+        # untracked 파일은 diff 가 비어서 나오므로 내용 자체를 보여준다
+        fc_new = self._run("status", "--porcelain", "--", path, check=False)
+        if fc_new.startswith("??"):
+            full = os.path.join(self.workdir, path)
+            try:
+                with open(full, "r", encoding="utf-8", errors="replace") as f:
+                    body = f.read()
+            except OSError as e:
+                return f"(파일을 읽을 수 없음: {e})"
+            return "".join(f"+{ln}\n" for ln in body.splitlines())
+        return self._run("diff", "--", path, check=False)
+
+    def commit_diff(self, commit_hash: str) -> str:
+        return self._run("show", "--stat", "--patch", "--format=fuller", commit_hash, check=False)
+
+    # ------------------------------------------------------- staging / commit
+    def stage(self, paths):
+        if paths:
+            self._run("add", "--", *paths)
+
+    def unstage(self, paths):
+        if paths:
+            # git 2.23+ : restore --staged. 실패하면 reset 으로 폴백.
+            ok, _ = self.run_raw(["restore", "--staged", "--", *paths])
+            if not ok:
+                self._run("reset", "--quiet", "HEAD", "--", *paths)
+
+    def discard(self, paths):
+        """워킹트리 변경 되돌리기 (untracked 는 삭제)."""
+        for p in paths:
+            st = self._run("status", "--porcelain", "--", p, check=False)
+            if st.startswith("??"):
+                try:
+                    os.remove(os.path.join(self.workdir, p))
+                except OSError:
+                    pass
+            else:
+                ok, _ = self.run_raw(["restore", "--", p])
+                if not ok:
+                    self._run("checkout", "--", p)
+
+    def commit(self, message: str, amend=False) -> str:
+        args = ["commit", "-m", message]
+        if amend:
+            args.append("--amend")
+        return self._run(*args)
+
+    def last_commit_message(self) -> str:
+        return self._run("log", "-1", "--pretty=%B", check=False).rstrip("\n")
+
+    # ------------------------------------------------------------ branches
+    def checkout(self, name: str):
+        return self._run("checkout", name)
+
+    def checkout_new(self, name: str, start_point: str = None):
+        args = ["checkout", "-b", name]
+        if start_point:
+            args.append(start_point)
+        return self._run(*args)
+
+    def create_branch(self, name: str, start_point: str = "HEAD"):
+        return self._run("branch", name, start_point)
+
+    def delete_branch(self, name: str, force=False):
+        return self._run("branch", "-D" if force else "-d", name)
+
+    def rename_branch(self, old: str, new: str):
+        return self._run("branch", "-m", old, new)
+
+    # ---------------------------------------------------------- integrate
+    def merge(self, ref: str, no_ff=False):
+        args = ["merge", ref]
+        if no_ff:
+            args.insert(1, "--no-ff")
+        return self._run(*args)
+
+    def rebase(self, upstream: str):
+        return self._run("rebase", upstream)
+
+    def rebase_control(self, action: str):
+        # action: --continue / --abort / --skip
+        return self._run("rebase", action)
+
+    def cherry_pick(self, commit_hash: str):
+        return self._run("cherry-pick", commit_hash)
+
+    def reset(self, target: str, mode="--mixed"):
+        return self._run("reset", mode, target)
+
+    def revert(self, commit_hash: str):
+        return self._run("revert", "--no-edit", commit_hash)
+
+    def tag(self, name: str, target: str = "HEAD"):
+        return self._run("tag", name, target)
+
+    # ---------------------------------------------------------------- stash
+    def stash_push(self, message: str = "", include_untracked=True):
+        args = ["stash", "push"]
+        if include_untracked:
+            args.append("-u")
+        if message:
+            args += ["-m", message]
+        return self._run(*args)
+
+    def stash_apply(self, ref: str, pop=False):
+        return self._run("stash", "pop" if pop else "apply", ref)
+
+    def stash_drop(self, ref: str):
+        return self._run("stash", "drop", ref)
+
+    # -------------------------------------------------------------- network
+    def fetch(self, prune=True):
+        args = ["fetch", "--all"]
+        if prune:
+            args.append("--prune")
+        return self._run(*args)
+
+    def pull(self, rebase=False):
+        args = ["pull"]
+        if rebase:
+            args.append("--rebase")
+        return self._run(*args)
+
+    def push(self, set_upstream_branch: str = "", remote="origin", force=False):
+        args = ["push"]
+        if force:
+            args.append("--force-with-lease")
+        if set_upstream_branch:
+            args += ["--set-upstream", remote, set_upstream_branch]
+        return self._run(*args)
+
+    # ---------------------------------------------------------------- misc
+    def current_operation(self) -> str:
+        """진행 중인 merge/rebase/cherry-pick 이 있으면 그 이름을 돌려준다."""
+        gd = self._run("rev-parse", "--git-dir", check=False).strip()
+        if not gd:
+            return ""
+        gd = os.path.join(self.workdir, gd) if not os.path.isabs(gd) else gd
+        if os.path.exists(os.path.join(gd, "MERGE_HEAD")):
+            return "merge"
+        if os.path.exists(os.path.join(gd, "rebase-merge")) or os.path.exists(os.path.join(gd, "rebase-apply")):
+            return "rebase"
+        if os.path.exists(os.path.join(gd, "CHERRY_PICK_HEAD")):
+            return "cherry-pick"
+        return ""

@@ -1,0 +1,525 @@
+# -*- coding: utf-8 -*-
+"""메인 윈도우 — 3분할 레이아웃."""
+from __future__ import annotations
+
+import os
+
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog,
+                               QHBoxLayout, QInputDialog, QLabel, QMainWindow,
+                               QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+                               QSplitter, QTableView, QTabWidget, QTreeWidget,
+                               QTreeWidgetItem, QVBoxLayout, QWidget)
+
+from .gitclient import GitClient, GitError
+from .models import FileChangeModel, LogModel
+from .widgets import DiffView, GraphDelegate
+from .workers import run_async
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, start_path: str = ""):
+        super().__init__()
+        self.setWindowTitle("GitGui")
+        self.resize(1180, 760)
+        self.settings = QSettings("gitgui", "GitGui")
+        self.client: GitClient | None = None
+
+        self._build_ui()
+        self._build_actions()
+        self._restore_geometry()
+
+        target = start_path or self.settings.value("last_repo", "") or os.getcwd()
+        self.open_repo(target, silent=True)
+
+    # ------------------------------------------------------------------ UI
+    def _build_ui(self):
+        splitter = QSplitter(Qt.Horizontal)
+        self.setCentralWidget(splitter)
+
+        # --- 좌: 저장소 트리 ---
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setMinimumWidth(220)
+        self.tree.itemDoubleClicked.connect(self._tree_double_clicked)
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._tree_menu)
+        splitter.addWidget(self.tree)
+
+        # --- 우: 탭 ---
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_worktree_tab(), "작업 트리")
+        self.tabs.addTab(self._build_log_tab(), "로그")
+        splitter.addWidget(self.tabs)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([240, 940])
+
+        # --- 상태바 ---
+        self.status_label = QLabel("저장소 없음")
+        self.statusBar().addWidget(self.status_label)
+
+        # --- 진행중 작업 배너 ---
+        self.op_banner = QLabel()
+        self.op_banner.setStyleSheet("background:#fff3cd;color:#7a5c00;padding:4px 8px;")
+        self.op_banner.hide()
+        self.statusBar().addPermanentWidget(self.op_banner)
+
+    def _build_worktree_tab(self) -> QWidget:
+        v = QSplitter(Qt.Vertical)
+
+        files = QSplitter(Qt.Horizontal)
+        self.unstaged_model = FileChangeModel()
+        self.staged_model = FileChangeModel()
+        self.unstaged_view = self._file_view(self.unstaged_model, "변경됨 (Unstaged)")
+        self.staged_view = self._file_view(self.staged_model, "스테이지됨 (Staged)")
+        files.addWidget(self._titled(self.unstaged_view, "변경됨 (Unstaged)"))
+        files.addWidget(self._titled(self.staged_view, "스테이지됨 (Staged)"))
+        v.addWidget(files)
+
+        mid = QWidget()
+        ml = QVBoxLayout(mid)
+        ml.setContentsMargins(4, 4, 4, 4)
+        btn_row = QHBoxLayout()
+        for text, slot in [("＋ 스테이지", self.stage_selected),
+                           ("－ 언스테이지", self.unstage_selected),
+                           ("↺ 되돌리기", self.discard_selected),
+                           ("새로고침", self.refresh)]:
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            btn_row.addWidget(b)
+        btn_row.addStretch(1)
+        ml.addLayout(btn_row)
+
+        self.commit_msg = QPlainTextEdit()
+        self.commit_msg.setPlaceholderText("커밋 메시지…")
+        self.commit_msg.setFixedHeight(90)
+        ml.addWidget(self.commit_msg)
+
+        commit_row = QHBoxLayout()
+        self.amend_cb = QCheckBox("직전 커밋 수정(amend)")
+        self.amend_cb.toggled.connect(self._amend_toggled)
+        self.commit_btn = QPushButton("커밋")
+        self.commit_btn.clicked.connect(self.do_commit)
+        commit_row.addWidget(self.amend_cb)
+        commit_row.addStretch(1)
+        commit_row.addWidget(self.commit_btn)
+        ml.addLayout(commit_row)
+        v.addWidget(mid)
+
+        self.wt_diff = DiffView()
+        v.addWidget(self.wt_diff)
+        v.setSizes([240, 170, 320])
+        return v
+
+    def _build_log_tab(self) -> QWidget:
+        v = QSplitter(Qt.Vertical)
+        self.log_model = LogModel()
+        self.log_view = QTableView()
+        self.log_view.setModel(self.log_model)
+        self.log_view.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.log_view.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.log_view.verticalHeader().setVisible(False)
+        self.log_view.setShowGrid(False)
+        self.log_view.setAlternatingRowColors(True)
+        self.log_delegate = GraphDelegate(self.log_model, self.log_view)
+        self.log_view.setItemDelegateForColumn(0, self.log_delegate)
+        self.log_view.setColumnWidth(0, 560)
+        self.log_view.setColumnWidth(1, 130)
+        self.log_view.setColumnWidth(2, 130)
+        self.log_view.selectionModel().selectionChanged.connect(self._log_selection)
+        self.log_view.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.log_view.customContextMenuRequested.connect(self._log_menu)
+        v.addWidget(self.log_view)
+
+        self.log_diff = DiffView()
+        v.addWidget(self.log_diff)
+        v.setSizes([420, 320])
+        return v
+
+    def _file_view(self, model, _title) -> QTableView:
+        view = QTableView()
+        view.setModel(model)
+        view.setSelectionBehavior(QAbstractItemView.SelectRows)
+        view.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        view.verticalHeader().setVisible(False)
+        view.setShowGrid(False)
+        view.setColumnWidth(0, 70)
+        view.horizontalHeader().setStretchLastSection(True)
+        view.doubleClicked.connect(self._file_double_clicked)
+        view.selectionModel().selectionChanged.connect(
+            lambda *_: self._show_wt_diff(view))
+        return view
+
+    @staticmethod
+    def _titled(widget, title) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(2)
+        lay.addWidget(QLabel("<b>%s</b>" % title))
+        lay.addWidget(widget)
+        return w
+
+    # -------------------------------------------------------------- actions
+    def _build_actions(self):
+        m_repo = self.menuBar().addMenu("저장소")
+        self._act(m_repo, "열기…", self.choose_repo, "Ctrl+O")
+        self._act(m_repo, "새로고침", self.refresh, "F5")
+        m_repo.addSeparator()
+        self._act(m_repo, "종료", self.close, "Ctrl+Q")
+
+        m_remote = self.menuBar().addMenu("원격")
+        self._act(m_remote, "Fetch", self.do_fetch)
+        self._act(m_remote, "Pull", self.do_pull)
+        self._act(m_remote, "Pull (rebase)", lambda: self.do_pull(rebase=True))
+        self._act(m_remote, "Push", self.do_push)
+
+        m_branch = self.menuBar().addMenu("브랜치")
+        self._act(m_branch, "새 브랜치…", self.new_branch_here)
+        self._act(m_branch, "스태시 저장…", self.stash_save)
+
+        tb = self.addToolBar("main")
+        tb.setMovable(False)
+        self._act(tb, "열기", self.choose_repo)
+        self._act(tb, "새로고침", self.refresh)
+        tb.addSeparator()
+        self._act(tb, "Fetch", self.do_fetch)
+        self._act(tb, "Pull", self.do_pull)
+        self._act(tb, "Push", self.do_push)
+        tb.addSeparator()
+        self._act(tb, "스태시", self.stash_save)
+
+    def _act(self, target, text, slot, shortcut=None):
+        act = QAction(text, self)
+        act.triggered.connect(slot)
+        if shortcut:
+            act.setShortcut(QKeySequence(shortcut))
+        target.addAction(act)
+        return act
+
+    # ----------------------------------------------------------- repo open
+    def choose_repo(self):
+        d = QFileDialog.getExistingDirectory(self, "Git 저장소 폴더 선택",
+                                             self.settings.value("last_repo", os.getcwd()))
+        if d:
+            self.open_repo(d)
+
+    def open_repo(self, path: str, silent=False):
+        try:
+            top = GitClient.find_repo(path)
+        except FileNotFoundError:
+            QMessageBox.critical(self, "오류", "'git' 실행 파일을 찾을 수 없습니다. PATH를 확인하세요.")
+            return
+        if not top:
+            if not silent:
+                QMessageBox.warning(self, "저장소 아님", f"Git 저장소가 아닙니다:\n{path}")
+            return
+        self.client = GitClient(top)
+        self.settings.setValue("last_repo", top)
+        self.setWindowTitle(f"GitGui — {top}")
+        self.refresh()
+
+    # ------------------------------------------------------------- refresh
+    def refresh(self):
+        if not self.client:
+            return
+        try:
+            st = self.client.status()
+            refs = self.client.refs()
+            stashes = self.client.stashes()
+            commits = self.client.log()
+            op = self.client.current_operation()
+        except GitError as e:
+            QMessageBox.critical(self, "git 오류", str(e))
+            return
+
+        self.unstaged_model.set_items(st.unstaged + st.conflicts)
+        self.staged_model.set_items(st.staged)
+        self.log_model.set_commits(commits)
+        self.log_view.setColumnWidth(0, max(560, self.log_model.graph_width * GraphDelegate.COL_W + 300))
+        self._populate_tree(refs, stashes)
+
+        ab = []
+        if st.ahead:
+            ab.append(f"↑{st.ahead}")
+        if st.behind:
+            ab.append(f"↓{st.behind}")
+        up = f"  ⟶ {st.upstream}" if st.upstream else ""
+        self.status_label.setText(
+            f"브랜치: {st.branch}{up}  {' '.join(ab)}   "
+            f"변경 {len(st.unstaged)} · 스테이지 {len(st.staged)} · 충돌 {len(st.conflicts)}")
+
+        if op:
+            self.op_banner.setText(f"⚠ 진행 중: {op}  —  충돌 해결 후 계속하거나 중단하세요")
+            self.op_banner.show()
+        else:
+            self.op_banner.hide()
+
+        if self.amend_cb.isChecked() and not self.commit_msg.toPlainText().strip():
+            self.commit_msg.setPlainText(self.client.last_commit_message())
+
+    def _populate_tree(self, refs, stashes):
+        self.tree.clear()
+        roots = {
+            "local": QTreeWidgetItem(self.tree, ["로컬 브랜치"]),
+            "remote": QTreeWidgetItem(self.tree, ["원격 브랜치"]),
+            "tag": QTreeWidgetItem(self.tree, ["태그"]),
+        }
+        stash_root = QTreeWidgetItem(self.tree, ["스태시"])
+        for r in sorted(refs, key=lambda x: (x.kind, x.name)):
+            if r.kind not in roots:
+                continue
+            label = r.name
+            if r.is_head:
+                label = "● " + label
+            if r.ahead or r.behind:
+                label += f"  (↑{r.ahead} ↓{r.behind})"
+            it = QTreeWidgetItem(roots[r.kind], [label])
+            it.setData(0, Qt.UserRole, ("ref", r))
+        for ref, subject in stashes:
+            it = QTreeWidgetItem(stash_root, [f"{ref}: {subject}"])
+            it.setData(0, Qt.UserRole, ("stash", ref))
+        for it in list(roots.values()) + [stash_root]:
+            it.setExpanded(True)
+
+    # --------------------------------------------------------- worktree ops
+    def _selected_rows(self, view):
+        return sorted({i.row() for i in view.selectionModel().selectedRows()})
+
+    def stage_selected(self):
+        paths = self.unstaged_model.paths(self._selected_rows(self.unstaged_view))
+        self._do(lambda: self.client.stage(paths))
+
+    def unstage_selected(self):
+        paths = self.staged_model.paths(self._selected_rows(self.staged_view))
+        self._do(lambda: self.client.unstage(paths))
+
+    def discard_selected(self):
+        paths = self.unstaged_model.paths(self._selected_rows(self.unstaged_view))
+        if not paths:
+            return
+        if QMessageBox.question(self, "되돌리기",
+                                "선택한 파일의 변경을 버립니다. 계속할까요?\n\n" + "\n".join(paths)
+                                ) != QMessageBox.Yes:
+            return
+        self._do(lambda: self.client.discard(paths))
+
+    def _file_double_clicked(self, index):
+        view = self.sender()
+        if view is self.unstaged_view:
+            self.stage_selected()
+        else:
+            self.unstage_selected()
+
+    def _show_wt_diff(self, view):
+        rows = self._selected_rows(view)
+        if not rows:
+            return
+        model = view.model()
+        fc = model.item_at(rows[0])
+        if not fc:
+            return
+        try:
+            text = self.client.diff(fc.path, staged=(view is self.staged_view),
+                                    conflicted=fc.conflicted)
+        except GitError as e:
+            text = str(e)
+        self.wt_diff.show_text(text)
+
+    def _amend_toggled(self, on):
+        if on and self.client and not self.commit_msg.toPlainText().strip():
+            self.commit_msg.setPlainText(self.client.last_commit_message())
+
+    def do_commit(self):
+        msg = self.commit_msg.toPlainText().strip()
+        if not msg:
+            QMessageBox.information(self, "안내", "커밋 메시지를 입력하세요.")
+            return
+        amend = self.amend_cb.isChecked()
+        if not self.staged_model.rowCount() and not amend:
+            QMessageBox.information(self, "안내", "스테이지된 변경이 없습니다.")
+            return
+        try:
+            self.client.commit(msg, amend=amend)
+        except GitError as e:
+            QMessageBox.critical(self, "커밋 실패", str(e))
+            return
+        self.commit_msg.clear()
+        self.amend_cb.setChecked(False)
+        self.refresh()
+
+    def _do(self, fn):
+        try:
+            fn()
+        except GitError as e:
+            QMessageBox.critical(self, "git 오류", str(e))
+        self.refresh()
+
+    # ------------------------------------------------------------ network
+    def _async(self, fn, label):
+        self.status_label.setText(f"{label}…")
+        run_async(self, fn, on_done=lambda ok, msg: self._async_done(ok, msg, label))
+
+    def _async_done(self, ok, msg, label):
+        if not ok:
+            QMessageBox.critical(self, f"{label} 실패", msg)
+        elif msg.strip():
+            self.statusBar().showMessage(f"{label}: {msg.strip().splitlines()[-1]}", 5000)
+        self.refresh()
+
+    def do_fetch(self):
+        if self.client:
+            self._async(self.client.fetch, "Fetch")
+
+    def do_pull(self, rebase=False):
+        if self.client:
+            self._async(lambda: self.client.pull(rebase=rebase), "Pull")
+
+    def do_push(self):
+        if not self.client:
+            return
+        st = self.client.status()
+        if not st.upstream:
+            name, ok = QInputDialog.getText(self, "Push",
+                                            "업스트림이 없습니다. 푸시할 원격 브랜치 이름:",
+                                            text=st.branch)
+            if not ok or not name:
+                return
+            self._async(lambda: self.client.push(set_upstream_branch=name), "Push")
+        else:
+            self._async(self.client.push, "Push")
+
+    # ------------------------------------------------------------- stash
+    def stash_save(self):
+        if not self.client:
+            return
+        msg, ok = QInputDialog.getText(self, "스태시 저장", "설명(선택):")
+        if not ok:
+            return
+        self._do(lambda: self.client.stash_push(msg))
+
+    # -------------------------------------------------------- tree actions
+    def _tree_double_clicked(self, item):
+        data = item.data(0, Qt.UserRole)
+        if not data:
+            return
+        kind, payload = data
+        if kind == "ref" and payload.kind == "local":
+            self._do(lambda: self.client.checkout(payload.name))
+        elif kind == "ref" and payload.kind == "remote":
+            local = payload.name.split("/", 1)[-1]
+            self._do(lambda: self.client.checkout_new(local, payload.name))
+
+    def _tree_menu(self, pos):
+        item = self.tree.itemAt(pos)
+        if not item or not self.client:
+            return
+        data = item.data(0, Qt.UserRole)
+        if not data:
+            return
+        kind, payload = data
+        menu = QMenu(self)
+        if kind == "ref":
+            r = payload
+            if r.kind in ("local", "remote"):
+                menu.addAction("체크아웃", lambda: self._tree_double_clicked(item))
+                menu.addAction("현재 브랜치에 머지", lambda: self._do(lambda: self.client.merge(r.name)))
+                menu.addAction("현재 브랜치를 여기로 리베이스",
+                               lambda: self._do(lambda: self.client.rebase(r.name)))
+            if r.kind == "local":
+                menu.addSeparator()
+                menu.addAction("이름 변경…", lambda: self._rename_branch(r.name))
+                menu.addAction("삭제", lambda: self._delete_branch(r.name))
+            if r.kind == "tag":
+                menu.addAction("체크아웃(detached)", lambda: self._do(lambda: self.client.checkout(r.name)))
+        elif kind == "stash":
+            menu.addAction("적용(apply)", lambda: self._do(lambda: self.client.stash_apply(payload)))
+            menu.addAction("적용 후 삭제(pop)", lambda: self._do(lambda: self.client.stash_apply(payload, pop=True)))
+            menu.addAction("삭제(drop)", lambda: self._do(lambda: self.client.stash_drop(payload)))
+        if not menu.isEmpty():
+            menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _rename_branch(self, old):
+        new, ok = QInputDialog.getText(self, "브랜치 이름 변경", "새 이름:", text=old)
+        if ok and new and new != old:
+            self._do(lambda: self.client.rename_branch(old, new))
+
+    def _delete_branch(self, name):
+        if QMessageBox.question(self, "브랜치 삭제", f"'{name}' 을(를) 삭제할까요?") != QMessageBox.Yes:
+            return
+        try:
+            self.client.delete_branch(name)
+        except GitError:
+            if QMessageBox.question(self, "강제 삭제",
+                                    "머지되지 않은 브랜치입니다. 강제 삭제(-D)할까요?") == QMessageBox.Yes:
+                self._do(lambda: self.client.delete_branch(name, force=True))
+                return
+        self.refresh()
+
+    def new_branch_here(self):
+        if not self.client:
+            return
+        name, ok = QInputDialog.getText(self, "새 브랜치", "이름:")
+        if ok and name:
+            self._do(lambda: self.client.checkout_new(name))
+
+    # --------------------------------------------------------- log actions
+    def _log_selection(self, *_):
+        rows = self._selected_rows(self.log_view)
+        if not rows:
+            return
+        c = self.log_model.commit_at(rows[0])
+        if c:
+            try:
+                self.log_diff.show_text(self.client.commit_diff(c.hash))
+            except GitError as e:
+                self.log_diff.show_text(str(e))
+
+    def _log_menu(self, pos):
+        rows = self._selected_rows(self.log_view)
+        if not rows or not self.client:
+            return
+        c = self.log_model.commit_at(rows[0])
+        if not c:
+            return
+        menu = QMenu(self)
+        menu.addAction("이 커밋으로 체크아웃(detached)",
+                       lambda: self._do(lambda: self.client.checkout(c.hash)))
+        menu.addAction("여기에 새 브랜치…", lambda: self._branch_at(c.hash))
+        menu.addAction("여기에 태그…", lambda: self._tag_at(c.hash))
+        menu.addSeparator()
+        menu.addAction("체리픽", lambda: self._do(lambda: self.client.cherry_pick(c.hash)))
+        menu.addAction("되돌리기(revert)", lambda: self._do(lambda: self.client.revert(c.hash)))
+        menu.addSeparator()
+        for label, mode in [("Soft 리셋", "--soft"), ("Mixed 리셋", "--mixed"), ("Hard 리셋", "--hard")]:
+            menu.addAction(f"현재 브랜치를 여기로 {label}",
+                           lambda m=mode: self._reset_to(c.hash, m))
+        menu.exec(self.log_view.viewport().mapToGlobal(pos))
+
+    def _branch_at(self, rev):
+        name, ok = QInputDialog.getText(self, "새 브랜치", "이름:")
+        if ok and name:
+            self._do(lambda: self.client.checkout_new(name, rev))
+
+    def _tag_at(self, rev):
+        name, ok = QInputDialog.getText(self, "새 태그", "이름:")
+        if ok and name:
+            self._do(lambda: self.client.tag(name, rev))
+
+    def _reset_to(self, rev, mode):
+        warn = "\n\n작업트리 변경이 모두 사라집니다!" if mode == "--hard" else ""
+        if QMessageBox.question(self, "리셋",
+                                f"현재 브랜치를 {rev[:9]} 로 {mode} 리셋합니다.{warn}") == QMessageBox.Yes:
+            self._do(lambda: self.client.reset(rev, mode))
+
+    # --------------------------------------------------------- geometry
+    def _restore_geometry(self):
+        geo = self.settings.value("geometry")
+        if geo:
+            self.restoreGeometry(geo)
+
+    def closeEvent(self, e):
+        self.settings.setValue("geometry", self.saveGeometry())
+        super().closeEvent(e)
