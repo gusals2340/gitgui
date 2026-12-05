@@ -8,10 +8,10 @@ from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QPalette
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QFileDialog, QHBoxLayout, QInputDialog, QLabel,
-                               QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
-                               QPushButton, QSplitter, QStyleFactory, QTableView,
-                               QTabWidget, QTreeWidget, QTreeWidgetItem,
-                               QVBoxLayout, QWidget)
+                               QListWidget, QListWidgetItem, QMainWindow, QMenu,
+                               QMessageBox, QPlainTextEdit, QPushButton,
+                               QSplitter, QStyleFactory, QTableView, QTabWidget,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .gitclient import GitClient, GitError
 from .models import FileChangeModel, LogModel
@@ -57,6 +57,11 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------- theme
     def _apply_theme(self, name: str):
         app = QApplication.instance()
+        # Qt 6.5+ 는 OS가 다크 모드면 네이티브 스타일이 팔레트를 계속 다크로
+        # 되돌리려 한다. styleHints 로 의도한 색상 스킴을 명시해 그 동기화를 끈다.
+        hints = app.styleHints()
+        if hasattr(hints, "setColorScheme"):
+            hints.setColorScheme(Qt.ColorScheme.Dark if name == "dark" else Qt.ColorScheme.Light)
         app.setStyle(QStyleFactory.create("Fusion"))
         app.setPalette(_dark_palette() if name == "dark" else app.style().standardPalette())
         self._theme = name
@@ -67,15 +72,17 @@ class MainWindow(QMainWindow):
         splitter = QSplitter(Qt.Horizontal)
         self.setCentralWidget(splitter)
 
-        # --- 좌: 저장소 이름(맨 위) + 저장소 트리 ---
+        # --- 좌: 저장소 목록(맨 위, 클릭으로 전환) + 저장소 트리 ---
         left = QWidget()
         left_lay = QVBoxLayout(left)
         left_lay.setContentsMargins(4, 4, 4, 4)
         left_lay.setSpacing(2)
 
-        self.repo_label = QLabel("저장소 없음")
-        self.repo_label.setStyleSheet("font-weight:bold; padding:2px 0;")
-        left_lay.addWidget(self.repo_label)
+        left_lay.addWidget(QLabel("<b>저장소</b>"))
+        self.repo_list = QListWidget()
+        self.repo_list.setMaximumHeight(130)
+        self.repo_list.itemClicked.connect(self._repo_list_clicked)
+        left_lay.addWidget(self.repo_list)
 
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
@@ -274,9 +281,38 @@ class MainWindow(QMainWindow):
         self.client = GitClient(top)
         self.settings.setValue("last_repo", top)
         self.setWindowTitle(f"GitGui — {top}")
-        self.repo_label.setText(os.path.basename(top) or top)
-        self.repo_label.setToolTip(top)
+        self._remember_repo(top)
         self.refresh()
+
+    def _remember_repo(self, path: str):
+        """최근 연 저장소 목록에 추가하고(맨 위로), 좌측 목록을 다시 그린다."""
+        recents = self.settings.value("recent_repos", [])
+        if isinstance(recents, str):
+            recents = [recents]
+        recents = [r for r in recents if os.path.normcase(r) != os.path.normcase(path)]
+        recents.insert(0, path)
+        recents = recents[:10]
+        self.settings.setValue("recent_repos", recents)
+        self._populate_repo_list(recents, current=path)
+
+    def _populate_repo_list(self, recents, current: str):
+        self.repo_list.clear()
+        for path in recents:
+            name = os.path.basename(path.rstrip("\\/")) or path
+            it = QListWidgetItem(name)
+            it.setData(Qt.UserRole, path)
+            it.setToolTip(path)
+            if os.path.normcase(path) == os.path.normcase(current):
+                f = it.font()
+                f.setBold(True)
+                it.setFont(f)
+                it.setSelected(True)
+            self.repo_list.addItem(it)
+
+    def _repo_list_clicked(self, item: QListWidgetItem):
+        path = item.data(Qt.UserRole)
+        if path and (not self.client or os.path.normcase(path) != os.path.normcase(self.client.workdir)):
+            self.open_repo(path)
 
     # ------------------------------------------------------------- refresh
     def refresh(self):
