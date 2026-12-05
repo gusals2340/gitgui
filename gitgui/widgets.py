@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import (QColor, QFont, QPainter, QPen, QTextCharFormat,
-                           QTextCursor)
+from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtGui import (QColor, QFont, QPainter, QPen, QPixmap,
+                           QTextCharFormat, QTextCursor)
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QHBoxLayout, QInputDialog,
                                QLabel, QMenu, QMessageBox, QPlainTextEdit,
@@ -24,8 +24,48 @@ LANE_COLORS = [
 ]
 
 
+_AVATAR_COLORS = ["#5c6bc0", "#26a69a", "#ef5350", "#8d6e63", "#7e57c2",
+                 "#26c6da", "#66bb6a", "#ffa726", "#ec407a", "#789262"]
+
+
+def avatar_pixmap(name: str, size: int = 40) -> QPixmap:
+    """작성자 이름을 해시한 색 원 안에 이니셜을 넣은 간단한 아바타(네트워크 없이 로컬 생성)."""
+    name = (name or "?").strip()
+    seed = sum(ord(ch) for ch in name) if name else 0
+    color = _AVATAR_COLORS[seed % len(_AVATAR_COLORS)]
+    pix = QPixmap(size, size)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setBrush(QColor(color))
+    p.setPen(Qt.NoPen)
+    p.drawEllipse(0, 0, size, size)
+    f = QFont()
+    f.setPointSize(int(size * 0.42))
+    f.setBold(True)
+    p.setFont(f)
+    p.setPen(QColor("white"))
+    p.drawText(pix.rect(), Qt.AlignCenter, name[:1].upper() or "?")
+    p.end()
+    return pix
+
+
+class _LineNumberArea(QWidget):
+    """DiffView 왼쪽에 붙는 줄 번호 거터."""
+
+    def __init__(self, editor):
+        super().__init__(editor)
+        self.editor = editor
+
+    def sizeHint(self):
+        return QSize(self.editor._line_number_area_width(), 0)
+
+    def paintEvent(self, event):
+        self.editor._paint_line_numbers(event)
+
+
 class DiffView(QPlainTextEdit):
-    """+/- 라인에 색을 입힌 통합 diff 뷰어(읽기 전용).
+    """+/- 라인에 색을 입힌 통합 diff 뷰어(읽기 전용), 왼쪽에 줄 번호 표시.
 
     interactive=True 이면 헝크(@@ 블록) 위에서 우클릭해
     스테이지/언스테이지/되돌리기를 헝크 단위로 할 수 있다.
@@ -53,6 +93,50 @@ class DiffView(QPlainTextEdit):
         if interactive:
             self.setContextMenuPolicy(Qt.CustomContextMenu)
             self.customContextMenuRequested.connect(self._show_hunk_menu)
+
+        self._line_number_area = _LineNumberArea(self)
+        self.blockCountChanged.connect(lambda _: self._update_line_number_area_width())
+        self.updateRequest.connect(self._update_line_number_area)
+        self._update_line_number_area_width()
+
+    # ------------------------------------------------------ 줄 번호 거터
+    def _line_number_area_width(self) -> int:
+        digits = len(str(max(1, self.blockCount())))
+        return 8 + self.fontMetrics().horizontalAdvance("9") * digits
+
+    def _update_line_number_area_width(self):
+        self.setViewportMargins(self._line_number_area_width(), 0, 0, 0)
+
+    def _update_line_number_area(self, rect, dy):
+        if dy:
+            self._line_number_area.scroll(0, dy)
+        else:
+            self._line_number_area.update(0, rect.y(), self._line_number_area.width(), rect.height())
+        if rect.contains(self.viewport().rect()):
+            self._update_line_number_area_width()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        cr = self.contentsRect()
+        self._line_number_area.setGeometry(
+            QRect(cr.left(), cr.top(), self._line_number_area_width(), cr.height()))
+
+    def _paint_line_numbers(self, event):
+        painter = QPainter(self._line_number_area)
+        painter.fillRect(event.rect(), QColor("#f0f1f2"))
+        block = self.firstVisibleBlock()
+        block_number = block.blockNumber()
+        top = int(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
+        bottom = top + int(self.blockBoundingRect(block).height())
+        painter.setPen(QColor("#9aa0a6"))
+        while block.isValid() and top <= event.rect().bottom():
+            if block.isVisible() and bottom >= event.rect().top():
+                painter.drawText(0, top, self._line_number_area.width() - 4,
+                                 self.fontMetrics().height(), Qt.AlignRight, str(block_number + 1))
+            block = block.next()
+            top = bottom
+            bottom = top + int(self.blockBoundingRect(block).height())
+            block_number += 1
 
     @staticmethod
     def _mk(bg, fg):

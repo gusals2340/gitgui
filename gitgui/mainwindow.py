@@ -2,6 +2,8 @@
 """메인 윈도우 — 3분할 레이아웃."""
 from __future__ import annotations
 
+import datetime as _dt
+import html
 import os
 import sys
 import time
@@ -21,7 +23,7 @@ from .gitclient import Commit, GitClient, GitError
 from .models import FileChangeModel, LogModel
 from .widgets import (ConflictResolveDialog, DiffPanel, GitignoreDialog,
                       GraphDelegate, InteractiveRebaseDialog, ProgressDialog,
-                      RemoteManagerDialog, TextDialog)
+                      RemoteManagerDialog, TextDialog, avatar_pixmap)
 from .workers import run_async
 
 
@@ -81,17 +83,13 @@ class MainWindow(QMainWindow):
         splitter = QSplitter(Qt.Horizontal)
         self.setCentralWidget(splitter)
 
-        # --- 좌: 저장소 목록(맨 위, 클릭으로 전환) + 저장소 트리 ---
-        left = QWidget()
-        left_lay = QVBoxLayout(left)
-        left_lay.setContentsMargins(4, 4, 4, 4)
-        left_lay.setSpacing(2)
+        # --- 좌: "저장소" 패널과 "브랜치" 패널을 세로로 분리(각자 크기 조절 가능) ---
+        left = QSplitter(Qt.Vertical)
+        left.setChildrenCollapsible(False)
 
-        left_lay.addWidget(QLabel("<b>저장소</b>"))
         self.repo_list = QListWidget()
-        self.repo_list.setMaximumHeight(130)
         self.repo_list.itemClicked.connect(self._repo_list_clicked)
-        left_lay.addWidget(self.repo_list)
+        left.addWidget(self._titled(self.repo_list, "저장소"))
 
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
@@ -100,7 +98,8 @@ class MainWindow(QMainWindow):
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
         self.tree.itemChanged.connect(self._tree_item_changed)
-        left_lay.addWidget(self.tree)
+        left.addWidget(self._titled(self.tree, "브랜치"))
+        left.setSizes([140, 500])
         splitter.addWidget(left)
 
         # --- 중앙: 커밋 그래프(이것만 보고 작업한다) ---
@@ -229,13 +228,28 @@ class MainWindow(QMainWindow):
 
     def _build_commit_page(self) -> QWidget:
         v = QSplitter(Qt.Vertical)
+
+        detail = QWidget()
+        detail_lay = QHBoxLayout(detail)
+        detail_lay.setContentsMargins(6, 6, 6, 6)
+        self.commit_avatar = QLabel()
+        self.commit_avatar.setFixedSize(40, 40)
+        detail_lay.addWidget(self.commit_avatar)
+        self.commit_detail_label = QLabel()
+        self.commit_detail_label.setTextFormat(Qt.RichText)
+        self.commit_detail_label.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        self.commit_detail_label.setWordWrap(True)
+        self.commit_detail_label.linkActivated.connect(self._goto_commit)
+        detail_lay.addWidget(self.commit_detail_label, 1)
+        v.addWidget(detail)
+
         self.commit_files_model = FileChangeModel()
         self.commit_files_view = self._file_view(
             self.commit_files_model, self._show_commit_file_diff, interactive=False)
         v.addWidget(self._titled(self.commit_files_view, "변경된 파일"))
         self.log_diff = DiffPanel()
         v.addWidget(self.log_diff)
-        v.setSizes([160, 400])
+        v.setSizes([90, 160, 400])
         return v
 
     def _file_view(self, model, on_select, interactive=True) -> QTableView:
@@ -896,6 +910,7 @@ class MainWindow(QMainWindow):
             return
         self._current_commit = c.hash
         self.right_stack.setCurrentWidget(self.commit_page)
+        self._render_commit_detail(c)
         try:
             files = self.client.commit_files(c.hash)
             text = self.client.commit_diff(c.hash)
@@ -903,6 +918,38 @@ class MainWindow(QMainWindow):
             files, text = [], str(e)
         self.commit_files_model.set_items(files)
         self.log_diff.show_text(text)
+
+    def _render_commit_detail(self, c: Commit):
+        """우측 상세 패널: 아바타 + 해시·작성자·날짜 + 부모/자식 커밋 링크."""
+        self.commit_avatar.setPixmap(avatar_pixmap(c.author_name))
+        when = _dt.datetime.fromtimestamp(c.when).strftime("%Y-%m-%d %H:%M") if c.when else "?"
+        parents = ", ".join(
+            f'<a href="{p}">{p[:9]}</a>' for p in c.parents) or "(없음 — 첫 커밋)"
+        children = self._children_of(c.hash)
+        kids = ", ".join(
+            f'<a href="{ch.hash}">{"작업 트리" if not ch.hash else ch.short}</a>' for ch in children
+        ) or "(없음)"
+        self.commit_detail_label.setText(
+            f"<b>{html.escape(c.subject)}</b><br>"
+            f"해시: {c.hash}<br>"
+            f"작성자: {html.escape(c.author_name)} &lt;{html.escape(c.author_email)}&gt;<br>"
+            f"날짜: {when}<br>"
+            f"부모: {parents}<br>"
+            f"자식: {kids}")
+
+    def _children_of(self, commit_hash: str) -> list:
+        return [c for c in (self.log_model.commit_at(r) for r in range(self.log_model.rowCount()))
+               if c and commit_hash in c.parents]
+
+    def _goto_commit(self, commit_hash: str):
+        for row in range(self.log_model.rowCount()):
+            c = self.log_model.commit_at(row)
+            if c and c.hash == commit_hash:
+                self.log_view.selectRow(row)
+                self.log_view.scrollTo(self.log_model.index(row, 0))
+                return
+        self.statusBar().showMessage(
+            "그래프에 없는 커밋입니다(브랜치 필터 또는 표시 개수 제한)", 4000)
 
     def _log_search_step(self, direction: int):
         text = self.log_search.text().strip().lower()
