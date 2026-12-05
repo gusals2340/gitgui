@@ -12,8 +12,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog,
                                QLabel, QMenu, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QSplitter,
                                QStackedWidget, QStyle, QStyledItemDelegate,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout,
-                               QWidget)
+                               QTableWidget, QTableWidgetItem, QTextEdit,
+                               QVBoxLayout, QWidget)
 
 from .gitclient import GitError
 
@@ -182,6 +182,7 @@ class DiffView(QPlainTextEdit):
         self.clear()
         self._ctx_path, self._ctx_staged = path, staged
         self._header, self._hunk_spans, self._nav_hunks, self._nav_index = "", [], [], -1
+        self.setExtraSelections([])
         if not text:
             self.setPlainText("(변경 없음)")
             return
@@ -248,10 +249,24 @@ class DiffView(QPlainTextEdit):
         end = self.document().findBlockByNumber(end_block)
         if not start.isValid():
             return
-        cur = QTextCursor(start)
-        cur.setPosition(end.position() + max(0, end.length() - 1), QTextCursor.KeepAnchor)
-        self.setTextCursor(cur)
+        # 캐럿은 헝크 맨 앞(칸 0)에만 둔다 — 범위 전체를 실제 선택(selection)으로
+        # 잡으면 Qt 가 선택 끝(긴 줄의 맨 오른쪽일 수 있음)을 보여주려고 가로
+        # 스크롤을 제멋대로 옆으로 끌고 간다("스크롤이 옆으로 드래그되면 안 돼" 버그).
+        # 강조 표시는 실제 선택이 아니라 ExtraSelection 배경색으로만 한다.
+        self.setTextCursor(QTextCursor(start))
         self.centerCursor()
+        self.horizontalScrollBar().setValue(0)
+        self._highlight_hunk(start, end)
+
+    def _highlight_hunk(self, start_block, end_block):
+        hi = QTextEdit.ExtraSelection()
+        hi.cursor = QTextCursor(start_block)
+        hi.cursor.setPosition(end_block.position() + max(0, end_block.length() - 1),
+                              QTextCursor.KeepAnchor)
+        fmt = QTextCharFormat()
+        fmt.setBackground(QColor("#fff59d"))
+        hi.format = fmt
+        self.setExtraSelections([hi])
 
     def _show_hunk_menu(self, pos):
         if not self._hunk_spans or not self.on_hunk_action:
