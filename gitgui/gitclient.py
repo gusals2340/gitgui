@@ -352,6 +352,13 @@ class GitClient:
         fc_new = self._run("status", "--porcelain", "--", path, check=False)
         if fc_new.startswith("??"):
             full = os.path.join(self.workdir, path)
+            # 전체가 추적 안 된 디렉터리는 git status 가 파일 하나처럼 한 줄로
+            # 묶어서 보여준다(예: "?? master/"). 이걸 그냥 파일로 열려고 하면
+            # Windows 에서 open() 이 디렉터리를 "Permission denied"(Errno 13)로
+            # 거부해 diff 패널이 깨진 것처럼 보였다 — 미리 걸러 안내 문구를 보여준다.
+            if os.path.isdir(full):
+                return f"(디렉터리 전체가 추적되지 않음: {path}\n" \
+                      "폴더 자체는 diff 로 보여줄 수 없습니다. 하위 파일을 개별적으로 커밋하거나 .gitignore 를 확인하세요.)"
             try:
                 with open(full, "r", encoding="utf-8", errors="replace") as f:
                     body = f.read()

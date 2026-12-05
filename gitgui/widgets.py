@@ -12,8 +12,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog,
                                QLabel, QMenu, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QSplitter,
                                QStackedWidget, QStyle, QStyledItemDelegate,
-                               QTableWidget, QTableWidgetItem, QTextEdit,
-                               QVBoxLayout, QWidget)
+                               QTableWidget, QTableWidgetItem, QVBoxLayout,
+                               QWidget)
 
 from .gitclient import GitError
 
@@ -120,6 +120,7 @@ class DiffView(QPlainTextEdit):
         self._hunk_spans: list = []   # [(start_block, end_block, hunk_text), ...]
         self._nav_hunks: list = []    # [(start_block, end_block), ...] — 다음/이전 변경 이동용(파일 여러 개 섞여도 동작)
         self._nav_index = -1
+        self._nav_highlight = None    # (start_block_no, end_block_no) — 테두리로 감싸 강조할 범위
         self.on_hunk_action = None    # Callable[[str, str, str], None] (action, path, patch)
         if interactive:
             self.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -182,7 +183,7 @@ class DiffView(QPlainTextEdit):
         self.clear()
         self._ctx_path, self._ctx_staged = path, staged
         self._header, self._hunk_spans, self._nav_hunks, self._nav_index = "", [], [], -1
-        self.setExtraSelections([])
+        self._nav_highlight = None
         if not text:
             self.setPlainText("(변경 없음)")
             return
@@ -256,17 +257,28 @@ class DiffView(QPlainTextEdit):
         self.setTextCursor(QTextCursor(start))
         self.centerCursor()
         self.horizontalScrollBar().setValue(0)
-        self._highlight_hunk(start, end)
+        self._nav_highlight = (start_block, end_block)
+        self.viewport().update()
 
-    def _highlight_hunk(self, start_block, end_block):
-        hi = QTextEdit.ExtraSelection()
-        hi.cursor = QTextCursor(start_block)
-        hi.cursor.setPosition(end_block.position() + max(0, end_block.length() - 1),
-                              QTextCursor.KeepAnchor)
-        fmt = QTextCharFormat()
-        fmt.setBackground(QColor("#fff59d"))
-        hi.format = fmt
-        self.setExtraSelections([hi])
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._nav_highlight is None:
+            return
+        start_no, end_no = self._nav_highlight
+        start = self.document().findBlockByNumber(start_no)
+        end = self.document().findBlockByNumber(end_no)
+        if not start.isValid() or not end.isValid():
+            return
+        top = int(self.blockBoundingGeometry(start).translated(self.contentOffset()).top())
+        bottom = int(self.blockBoundingGeometry(end).translated(self.contentOffset()).bottom())
+        if bottom < 0 or top > self.viewport().height():
+            return   # 강조한 헝크가 지금 화면 밖이면 그릴 필요 없음
+        rect = QRect(1, top, self.viewport().width() - 2, max(1, bottom - top))
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(QPen(QColor("#f9a825"), 2))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(rect, 4, 4)
 
     def _show_hunk_menu(self, pos):
         if not self._hunk_spans or not self.on_hunk_action:
@@ -859,12 +871,16 @@ class GraphDelegate(QStyledItemDelegate):
         for name, kind in _parse_refs(commit.refs):
             bg = {"head": "#ffd54f", "local": "#c8e6c9",
                   "remote": "#bbdefb", "tag": "#e1bee7"}.get(kind, "#eceff1")
-            w = fm.horizontalAdvance(name) + 10
+            # 원격 배지는 이름에 "origin/..." 이 붙어 로컬과 구분되지만, 로컬/HEAD
+            # 배지는 색만 다르고 글자로는 구분이 안 됐다 — "로컬이면 로컬이라고
+            # 옆에 붙이라"는 지적대로 글자를 덧붙인다(색만으로 구분 금지).
+            label = f"{name} (로컬)" if kind in ("head", "local") else name
+            w = fm.horizontalAdvance(label) + 10
             painter.setBrush(QColor(bg))
             painter.setPen(QPen(QColor("#90a4ae")))
             painter.drawRoundedRect(x, r.top() + 3, w, r.height() - 6, 3, 3)
             painter.setPen(QPen(QColor("#263238")))
-            painter.drawText(x + 5, midy + fm.ascent() // 2 - 1, name)
+            painter.drawText(x + 5, midy + fm.ascent() // 2 - 1, label)
             x += w + 4
 
         painter.setPen(QPen(text_color))
