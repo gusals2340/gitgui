@@ -50,6 +50,7 @@ python run.py [저장소_경로]
 | 통합 | 머지, 리베이스, 체리픽, revert, soft/mixed/hard 리셋(확인) |
 | 스태시 | 저장(-u), apply / pop / drop |
 | 원격 | Fetch(--all --prune), Pull(+rebase), Push(업스트림 없으면 -u 프롬프트) — 백그라운드 스레드 |
+| 원격 | Pull/Push 실행 전 예/아니요 확인, 실행 중 진행 상황 팝업(현재 단계 텍스트 + git --progress 퍼센트) |
 | 파일 | 작업트리/스테이지 파일 우클릭 → Blame, 파일 히스토리(`log --follow`) |
 | 파일 | 충돌 파일 더블클릭/우클릭 → 3-way 충돌 해결 창(base/ours/theirs 나란히 보고, 전체 선택 또는 직접 편집 후 저장+스테이지) |
 | 보기 | 메뉴 → Reflog, 라이트/다크 테마 전환(선택 저장, Qt 다크모드 동기화 무시) |

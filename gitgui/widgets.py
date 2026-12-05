@@ -2,15 +2,18 @@
 """재사용 위젯: 단일 diff 뷰어 + 커밋 그래프 컬럼 델리게이트."""
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QPainter, QPen, QTextCharFormat,
                            QTextCursor)
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QHBoxLayout, QInputDialog,
                                QLabel, QMenu, QMessageBox, QPlainTextEdit,
-                               QPushButton, QSplitter, QStackedWidget,
-                               QStyle, QStyledItemDelegate, QTableWidget,
-                               QTableWidgetItem, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QSplitter,
+                               QStackedWidget, QStyle, QStyledItemDelegate,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout,
+                               QWidget)
 
 from .gitclient import GitError
 
@@ -302,6 +305,37 @@ class TextDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
         lay.addWidget(view)
+
+
+class ProgressDialog(QDialog):
+    """fetch/pull/push 가 git --progress 로 내보내는 줄을 실시간으로 보여주는 창.
+
+    퍼센트("45%")가 보이면 그 값으로 진행바를 채우고, 아직 안 보이면(압축 전
+    단계 등) 진행바를 불확정(인디터미닛) 모드로 돌린다.
+    """
+
+    _PERCENT = re.compile(r"(\d{1,3})%")
+
+    def __init__(self, parent, title: str):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setModal(False)
+        self.resize(440, 120)
+        lay = QVBoxLayout(self)
+        self.label = QLabel("준비 중…")
+        lay.addWidget(self.label)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 0)
+        lay.addWidget(self.bar)
+
+    def update_line(self, line: str):
+        self.label.setText(line)
+        m = self._PERCENT.search(line)
+        if m:
+            self.bar.setRange(0, 100)
+            self.bar.setValue(min(100, int(m.group(1))))
+        else:
+            self.bar.setRange(0, 0)
 
 
 class GitignoreDialog(QDialog):

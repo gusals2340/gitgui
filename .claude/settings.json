@@ -1,0 +1,15 @@
+{
+  "language": "korean",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"이 프로젝트(gitgui)에서는 사용자에게 보여지는 모든 말(답변, 작업 중 진행 알림, 도구 호출 직전 한 줄 설명, 커밋 메시지, 코드 주석, 앱 UI 라벨/메뉴/메시지)을 한 줄도 빠짐없이 한국어로 쓴다. 코드·식별자·경로·명령어·git 서브커맨드 이름만 원문(영문) 표기를 쓴다.\"}}'"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
 from .gitclient import Commit, GitClient, GitError
 from .models import FileChangeModel, LogModel
 from .widgets import (ConflictResolveDialog, DiffPanel, GitignoreDialog,
-                      GraphDelegate, InteractiveRebaseDialog,
+                      GraphDelegate, InteractiveRebaseDialog, ProgressDialog,
                       RemoteManagerDialog, TextDialog)
 from .workers import run_async
 
@@ -734,8 +734,18 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ network
     def _async(self, fn, label):
+        """fn(on_progress=...) 을 백그라운드로 돌리며 진행 상황 창을 띄운다."""
         self.status_label.setText(f"{label}…")
-        run_async(self, fn, on_done=lambda ok, msg: self._async_done(ok, msg, label))
+        dlg = ProgressDialog(self, label)
+        dlg.show()
+        self._progress_dlg = dlg   # GC 로 바로 사라지지 않게 붙잡아 둠
+
+        def _done(ok, msg):
+            dlg.close()
+            self._progress_dlg = None
+            self._async_done(ok, msg, label)
+
+        run_async(self, fn, on_done=_done, on_progress=dlg.update_line)
 
     def _async_done(self, ok, msg, label):
         if not ok:
@@ -746,11 +756,15 @@ class MainWindow(QMainWindow):
 
     def do_fetch(self):
         if self.client:
-            self._async(self.client.fetch, "Fetch")
+            self._async(lambda on_progress=None: self.client.fetch(on_progress=on_progress), "Fetch")
 
     def do_pull(self, rebase=False):
-        if self.client:
-            self._async(lambda: self.client.pull(rebase=rebase), "Pull")
+        if not self.client:
+            return
+        if QMessageBox.question(self, "Pull", "정말 Pull 하시겠습니까?") != QMessageBox.Yes:
+            return
+        self._async(lambda on_progress=None:
+                    self.client.pull(rebase=rebase, on_progress=on_progress), "Pull")
 
     def do_push(self):
         if not self.client:
@@ -762,9 +776,16 @@ class MainWindow(QMainWindow):
                                             text=st.branch)
             if not ok or not name:
                 return
-            self._async(lambda: self.client.push(set_upstream_branch=name), "Push")
+            if QMessageBox.question(
+                    self, "Push", f"정말 Push 하시겠습니까?\n({st.branch} → origin/{name})") != QMessageBox.Yes:
+                return
+            self._async(lambda on_progress=None:
+                        self.client.push(set_upstream_branch=name, on_progress=on_progress), "Push")
         else:
-            self._async(self.client.push, "Push")
+            if QMessageBox.question(
+                    self, "Push", f"정말 Push 하시겠습니까?\n({st.branch})") != QMessageBox.Yes:
+                return
+            self._async(lambda on_progress=None: self.client.push(on_progress=on_progress), "Push")
 
     def _manage_remotes(self):
         if not self.client:

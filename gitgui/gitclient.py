@@ -127,6 +127,35 @@ class GitClient:
         except GitError as e:
             return False, f"{e}\n{e.stdout}"
 
+    def _run_streaming(self, *args, on_progress=None, check=True) -> str:
+        """fetch/pull/push 처럼 오래 걸리고 진행률(%)을 내보내는 명령용.
+
+        git 이 --progress 로 내보내는 줄은 터미널에 붙어있지 않으면 보통 '\\r' 로
+        갱신되는데, Popen 을 텍스트 모드(encoding 지정)로 열면 '\\r'/'\\n'/'\\r\\n'
+        이 전부 universal newline 으로 '\\n' 하나로 정규화되므로 그냥 줄 단위로
+        순회하면 된다. stderr 를 stdout 에 합쳐서 한 스트림만 읽는다.
+        """
+        cmd = ["git", "-c", "core.quotepath=false", "-c", "color.ui=false", *args]
+        proc = subprocess.Popen(
+            cmd, cwd=self.workdir,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            encoding="utf-8", errors="replace",
+            creationflags=_NO_WINDOW,
+        )
+        lines = []
+        for raw_line in proc.stdout:
+            line = raw_line.rstrip("\r\n")
+            if not line:
+                continue
+            lines.append(line)
+            if on_progress:
+                on_progress(line)
+        proc.wait()
+        out = "\n".join(lines)
+        if check and proc.returncode != 0:
+            raise GitError(list(args), proc.returncode, out, "")
+        return out
+
     # -------------------------------------------------------------- discovery
     @staticmethod
     def find_repo(path: str) -> Optional[str]:
@@ -528,25 +557,25 @@ class GitClient:
         return self._run("stash", "drop", ref)
 
     # -------------------------------------------------------------- network
-    def fetch(self, prune=True):
-        args = ["fetch", "--all"]
+    def fetch(self, prune=True, on_progress=None):
+        args = ["fetch", "--all", "--progress"]
         if prune:
             args.append("--prune")
-        return self._run(*args)
+        return self._run_streaming(*args, on_progress=on_progress)
 
-    def pull(self, rebase=False):
-        args = ["pull"]
+    def pull(self, rebase=False, on_progress=None):
+        args = ["pull", "--progress"]
         if rebase:
             args.append("--rebase")
-        return self._run(*args)
+        return self._run_streaming(*args, on_progress=on_progress)
 
-    def push(self, set_upstream_branch: str = "", remote="origin", force=False):
-        args = ["push"]
+    def push(self, set_upstream_branch: str = "", remote="origin", force=False, on_progress=None):
+        args = ["push", "--progress"]
         if force:
             args.append("--force-with-lease")
         if set_upstream_branch:
             args += ["--set-upstream", remote, set_upstream_branch]
-        return self._run(*args)
+        return self._run_streaming(*args, on_progress=on_progress)
 
     # ---------------------------------------------------------------- misc
     def current_operation(self) -> str:
