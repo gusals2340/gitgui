@@ -194,14 +194,15 @@ class GitClient:
         return st
 
     # ------------------------------------------------------------------- log
-    def log(self, limit=800, all_refs=True, rev_range=None) -> list:
+    def log(self, limit=800, refs: Optional[list] = None) -> list:
+        """refs=None 이면 --all(모든 레퍼런스). refs=[] 면 그냥 HEAD. 아니면 그 이름들만."""
         fmt = _UNIT.join(["%H", "%h", "%P", "%an", "%ae", "%at", "%D", "%s"]) + _REC
         args = ["log", f"--pretty=format:{fmt}", f"-n{limit}", "--date-order"]
-        if all_refs and not rev_range:
+        if refs is None:
             args.append("--all")
-        if rev_range:
-            args.append(rev_range)
-        out = self._run(*args)
+        else:
+            args.extend(refs)
+        out = self._run(*args, check=False)
         commits = []
         for rec in out.split(_REC):
             rec = rec.strip("\n")

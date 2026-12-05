@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QPalette
@@ -13,7 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QSplitter, QStyleFactory, QTableView, QTabWidget,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .gitclient import GitClient, GitError
+from .gitclient import Commit, GitClient, GitError
 from .models import FileChangeModel, LogModel
 from .widgets import DiffView, GraphDelegate, TextDialog
 from .workers import run_async
@@ -45,6 +46,7 @@ class MainWindow(QMainWindow):
         self.resize(1180, 760)
         self.settings = QSettings("gitgui", "GitGui")
         self.client: GitClient | None = None
+        self._ref_filter: dict = {}   # ref.full -> 로그 그래프에 포함할지(체크박스 상태)
 
         self._apply_theme(self.settings.value("theme", "light"))
         self._build_ui()
@@ -90,6 +92,7 @@ class MainWindow(QMainWindow):
         self.tree.itemDoubleClicked.connect(self._tree_double_clicked)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
+        self.tree.itemChanged.connect(self._tree_item_changed)
         left_lay.addWidget(self.tree)
         splitter.addWidget(left)
 
@@ -232,6 +235,7 @@ class MainWindow(QMainWindow):
 
         m_view = self.menuBar().addMenu("보기")
         self._act(m_view, "Reflog", self._show_reflog)
+        self._act(m_view, "모든 브랜치 보기(필터 해제)", self._show_all_branches)
         m_view.addSeparator()
         theme_group = QActionGroup(self)
         theme_group.setExclusive(True)
@@ -315,6 +319,10 @@ class MainWindow(QMainWindow):
             self.open_repo(path)
 
     # ------------------------------------------------------------- refresh
+    def _checked_ref_names(self, refs) -> list:
+        return [r.name for r in refs
+                if r.kind in ("local", "remote") and self._ref_filter.get(r.full, True)]
+
     def refresh(self):
         if not self.client:
             return
@@ -322,7 +330,7 @@ class MainWindow(QMainWindow):
             st = self.client.status()
             refs = self.client.refs()
             stashes = self.client.stashes()
-            commits = self.client.log()
+            commits = self.client.log(refs=self._checked_ref_names(refs))
             op = self.client.current_operation()
         except GitError as e:
             QMessageBox.critical(self, "git 오류", str(e))
@@ -330,6 +338,16 @@ class MainWindow(QMainWindow):
 
         self.unstaged_model.set_items(st.unstaged + st.conflicts)
         self.staged_model.set_items(st.staged)
+
+        # 아직 커밋되지 않은 작업 트리 변경을 그래프 맨 위에 가상 행으로 보여준다.
+        changed = {fc.path for fc in st.unstaged} | {fc.path for fc in st.staged} | {fc.path for fc in st.conflicts}
+        if changed:
+            head_hash = commits[0].hash if commits else ""
+            wt = Commit(hash="", short="", parents=[head_hash] if head_hash else [],
+                       author_name="", when=int(time.time()),
+                       subject=f"작업 트리 ({len(changed)}개 변경)")
+            commits = [wt] + commits
+
         self.log_model.set_commits(commits)
         self.log_view.setColumnWidth(0, max(560, self.log_model.graph_width * GraphDelegate.COL_W + 300))
         self._populate_tree(refs, stashes)
@@ -354,28 +372,82 @@ class MainWindow(QMainWindow):
             self.commit_msg.setPlainText(self.client.last_commit_message())
 
     def _populate_tree(self, refs, stashes):
-        self.tree.clear()
-        roots = {
-            "local": QTreeWidgetItem(self.tree, ["로컬 브랜치"]),
-            "remote": QTreeWidgetItem(self.tree, ["원격 브랜치"]),
-            "tag": QTreeWidgetItem(self.tree, ["태그"]),
-        }
-        stash_root = QTreeWidgetItem(self.tree, ["스태시"])
-        for r in sorted(refs, key=lambda x: (x.kind, x.name)):
-            if r.kind not in roots:
-                continue
-            label = r.name
-            if r.is_head:
-                label = "● " + label
-            if r.ahead or r.behind:
-                label += f"  (↑{r.ahead} ↓{r.behind})"
-            it = QTreeWidgetItem(roots[r.kind], [label])
-            it.setData(0, Qt.UserRole, ("ref", r))
-        for ref, subject in stashes:
-            it = QTreeWidgetItem(stash_root, [f"{ref}: {subject}"])
-            it.setData(0, Qt.UserRole, ("stash", ref))
-        for it in list(roots.values()) + [stash_root]:
-            it.setExpanded(True)
+        self.tree.blockSignals(True)
+        try:
+            self.tree.clear()
+            roots = {
+                "local": QTreeWidgetItem(self.tree, ["로컬 브랜치"]),
+                "remote": QTreeWidgetItem(self.tree, ["원격 브랜치"]),
+                "tag": QTreeWidgetItem(self.tree, ["태그"]),
+            }
+            for kind in ("local", "remote"):
+                roots[kind].setFlags(roots[kind].flags() | Qt.ItemIsUserCheckable)
+            stash_root = QTreeWidgetItem(self.tree, ["스태시"])
+            for r in sorted(refs, key=lambda x: (x.kind, x.name)):
+                if r.kind not in roots:
+                    continue
+                label = r.name
+                if r.is_head:
+                    label = "● " + label
+                if r.ahead or r.behind:
+                    label += f"  (↑{r.ahead} ↓{r.behind})"
+                it = QTreeWidgetItem(roots[r.kind], [label])
+                it.setData(0, Qt.UserRole, ("ref", r))
+                if r.kind in ("local", "remote"):
+                    it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                    checked = self._ref_filter.get(r.full, True)
+                    it.setCheckState(0, Qt.Checked if checked else Qt.Unchecked)
+            for kind in ("local", "remote"):
+                self._update_root_checkstate(roots[kind])
+            for ref, subject in stashes:
+                it = QTreeWidgetItem(stash_root, [f"{ref}: {subject}"])
+                it.setData(0, Qt.UserRole, ("stash", ref))
+            for it in list(roots.values()) + [stash_root]:
+                it.setExpanded(True)
+        finally:
+            self.tree.blockSignals(False)
+
+    def _update_root_checkstate(self, root_item: QTreeWidgetItem):
+        n = root_item.childCount()
+        if n == 0:
+            return
+        states = {root_item.child(i).checkState(0) for i in range(n)}
+        if states == {Qt.Checked}:
+            root_item.setCheckState(0, Qt.Checked)
+        elif states == {Qt.Unchecked}:
+            root_item.setCheckState(0, Qt.Unchecked)
+        else:
+            root_item.setCheckState(0, Qt.PartiallyChecked)
+
+    def _tree_item_changed(self, item: QTreeWidgetItem, column: int):
+        if column != 0 or not self.client:
+            return
+        data = item.data(0, Qt.UserRole)
+        if data is None:
+            # "로컬 브랜치" / "원격 브랜치" 루트 체크박스: 자식 전체를 한번에 토글
+            new_state = item.checkState(0)
+            if new_state == Qt.PartiallyChecked:
+                return
+            self.tree.blockSignals(True)
+            try:
+                for i in range(item.childCount()):
+                    child = item.child(i)
+                    child.setCheckState(0, new_state)
+                    cdata = child.data(0, Qt.UserRole)
+                    if cdata and cdata[0] == "ref":
+                        self._ref_filter[cdata[1].full] = (new_state == Qt.Checked)
+            finally:
+                self.tree.blockSignals(False)
+            self.refresh()
+            return
+        kind, payload = data
+        if kind == "ref" and payload.kind in ("local", "remote"):
+            self._ref_filter[payload.full] = (item.checkState(0) == Qt.Checked)
+            self.refresh()
+
+    def _show_all_branches(self):
+        self._ref_filter.clear()
+        self.refresh()
 
     # --------------------------------------------------------- worktree ops
     def _selected_rows(self, view):
@@ -620,6 +692,10 @@ class MainWindow(QMainWindow):
         if not rows:
             return
         c = self.log_model.commit_at(rows[0])
+        if c and not c.hash:
+            # 가상 "작업 트리" 행 — 작업 트리 탭으로 이동해 실제 파일/diff 를 보여준다.
+            self.tabs.setCurrentIndex(0)
+            return
         if c:
             try:
                 self.log_diff.show_text(self.client.commit_diff(c.hash))
@@ -631,7 +707,7 @@ class MainWindow(QMainWindow):
         if not rows or not self.client:
             return
         c = self.log_model.commit_at(rows[0])
-        if not c:
+        if not c or not c.hash:
             return
         menu = QMenu(self)
         menu.addAction("이 커밋으로 체크아웃(detached)",
