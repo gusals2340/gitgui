@@ -273,12 +273,14 @@ class DiffView(QPlainTextEdit):
         bottom = int(self.blockBoundingGeometry(end).translated(self.contentOffset()).bottom())
         if bottom < 0 or top > self.viewport().height():
             return   # 강조한 헝크가 지금 화면 밖이면 그릴 필요 없음
-        rect = QRect(1, top, self.viewport().width() - 2, max(1, bottom - top))
+        pen_w = 4
+        rect = QRect(pen_w // 2, top + pen_w // 2,
+                    self.viewport().width() - pen_w, max(1, bottom - top - pen_w))
         painter = QPainter(self.viewport())
         painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setPen(QPen(QColor("#f9a825"), 2))
-        painter.setBrush(Qt.NoBrush)
-        painter.drawRoundedRect(rect, 4, 4)
+        painter.setBrush(QColor(255, 82, 0, 35))      # 은은한 채움으로 눈에 더 띄게
+        painter.setPen(QPen(QColor("#e65100"), pen_w))  # 두껍고 진한 주황 테두리
+        painter.drawRoundedRect(rect, 5, 5)
 
     def _show_hunk_menu(self, pos):
         if not self._hunk_spans or not self.on_hunk_action:
