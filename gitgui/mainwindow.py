@@ -61,6 +61,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._build_actions()
         self._restore_geometry()
+        self._restore_layout()
 
         target = start_path or self.settings.value("last_repo", "") or os.getcwd()
         self.open_repo(target, silent=True)
@@ -80,16 +81,16 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self):
-        splitter = QSplitter(Qt.Horizontal)
-        self.setCentralWidget(splitter)
+        self.main_splitter = QSplitter(Qt.Horizontal)
+        self.setCentralWidget(self.main_splitter)
 
         # --- 좌: "저장소" 패널과 "브랜치" 패널을 세로로 분리(각자 크기 조절 가능) ---
-        left = QSplitter(Qt.Vertical)
-        left.setChildrenCollapsible(False)
+        self.left_splitter = QSplitter(Qt.Vertical)
+        self.left_splitter.setChildrenCollapsible(False)
 
         self.repo_list = QListWidget()
         self.repo_list.itemClicked.connect(self._repo_list_clicked)
-        left.addWidget(self._titled(self.repo_list, "저장소"))
+        self.left_splitter.addWidget(self._titled(self.repo_list, "저장소"))
 
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
@@ -98,12 +99,12 @@ class MainWindow(QMainWindow):
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
         self.tree.itemChanged.connect(self._tree_item_changed)
-        left.addWidget(self._titled(self.tree, "브랜치"))
-        left.setSizes([140, 500])
-        splitter.addWidget(left)
+        self.left_splitter.addWidget(self._titled(self.tree, "브랜치"))
+        self.left_splitter.setSizes([140, 500])
+        self.main_splitter.addWidget(self.left_splitter)
 
         # --- 중앙: 커밋 그래프(이것만 보고 작업한다) ---
-        splitter.addWidget(self._build_log_graph())
+        self.main_splitter.addWidget(self._build_log_graph())
 
         # --- 우: 선택한 행에 맞춰 자동으로 바뀌는 파일 패널 ---
         self.right_stack = QStackedWidget()
@@ -111,12 +112,12 @@ class MainWindow(QMainWindow):
         self.commit_page = self._build_commit_page()
         self.right_stack.addWidget(self.worktree_page)
         self.right_stack.addWidget(self.commit_page)
-        splitter.addWidget(self.right_stack)
+        self.main_splitter.addWidget(self.right_stack)
 
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setStretchFactor(2, 0)
-        splitter.setSizes([220, 560, 420])
+        self.main_splitter.setStretchFactor(0, 0)
+        self.main_splitter.setStretchFactor(1, 1)
+        self.main_splitter.setStretchFactor(2, 0)
+        self.main_splitter.setSizes([220, 560, 420])
 
         # --- 상태바 ---
         self.status_label = QLabel("저장소 없음")
@@ -142,9 +143,9 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.op_banner)
 
     def _build_worktree_tab(self) -> QWidget:
-        v = QSplitter(Qt.Vertical)
+        self.worktree_splitter = v = QSplitter(Qt.Vertical)
 
-        files = QSplitter(Qt.Horizontal)
+        self.worktree_files_splitter = files = QSplitter(Qt.Horizontal)
         self.unstaged_model = FileChangeModel()
         self.staged_model = FileChangeModel()
         self.unstaged_view = self._file_view(self.unstaged_model, self._show_wt_diff)
@@ -228,7 +229,7 @@ class MainWindow(QMainWindow):
         return wrap
 
     def _build_commit_page(self) -> QWidget:
-        v = QSplitter(Qt.Vertical)
+        self.commit_splitter = v = QSplitter(Qt.Vertical)
 
         detail = QWidget()
         detail_lay = QHBoxLayout(detail)
@@ -475,7 +476,10 @@ class MainWindow(QMainWindow):
                     break
 
         self.log_model.set_commits(commits)
-        self.log_view.setColumnWidth(0, max(560, self.log_model.graph_width * GraphDelegate.COL_W + 300))
+        # 그래프 레인이 늘어나면 넓혀주되, 사용자가 줄여놓은 너비를 강제로 560 까지
+        # 되돌리지는 않는다(지금 너비를 바닥값으로 삼아 필요할 때만 키운다).
+        graph_min = self.log_model.graph_width * GraphDelegate.COL_W + 300
+        self.log_view.setColumnWidth(0, max(self.log_view.columnWidth(0), graph_min))
         self._populate_tree(refs, stashes)
         if commits:
             self.log_view.selectRow(0)
@@ -1054,6 +1058,33 @@ class MainWindow(QMainWindow):
         if geo:
             self.restoreGeometry(geo)
 
+    def _layout_widgets(self) -> dict:
+        """창 너비뿐 아니라 스플리터 구분선 위치·컬럼 너비도 기억해뒀다가
+        껐다 켜도 그대로 고정되게 한다. QSplitter/QHeaderView 모두
+        saveState()/restoreState() 로 직렬화되므로 한 딕셔너리로 같이 다룬다."""
+        return {
+            "main_splitter": self.main_splitter,
+            "left_splitter": self.left_splitter,
+            "worktree_splitter": self.worktree_splitter,
+            "worktree_files_splitter": self.worktree_files_splitter,
+            "commit_splitter": self.commit_splitter,
+            "log_header": self.log_view.horizontalHeader(),
+            "unstaged_header": self.unstaged_view.horizontalHeader(),
+            "staged_header": self.staged_view.horizontalHeader(),
+            "commit_files_header": self.commit_files_view.horizontalHeader(),
+        }
+
+    def _restore_layout(self):
+        for key, widget in self._layout_widgets().items():
+            state = self.settings.value(f"layout/{key}")
+            if state:
+                widget.restoreState(state)
+
+    def _save_layout(self):
+        for key, widget in self._layout_widgets().items():
+            self.settings.setValue(f"layout/{key}", widget.saveState())
+
     def closeEvent(self, e):
         self.settings.setValue("geometry", self.saveGeometry())
+        self._save_layout()
         super().closeEvent(e)
