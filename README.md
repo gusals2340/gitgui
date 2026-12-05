@@ -35,6 +35,7 @@ python run.py [저장소_경로]
 |---|---|
 | 작업 트리 | 파일 단위 stage / unstage / discard, 더블클릭 토글, diff 뷰(+/- 색상) |
 | 작업 트리 | diff 뷰에서 **헝크 단위** 우클릭 → 스테이지 / 언스테이지 / 되돌리기 |
+| 작업 트리 / 로그 | diff 패널 "나란히 보기" 체크박스 — 통합 diff ↔ 좌(이전)/우(이후) 2단 비교 전환 |
 | 커밋 | 메시지 커밋, `--amend` (체크 시 직전 메시지 자동 채움) |
 | 로그 | 그래프(레인 색상·머지 표현), refs 배지, 커밋 상세 |
 | 로그 | 좌측 트리에서 로컬/원격 브랜치별 체크박스로 그래프에 포함할 브랜치 선택(루트 체크박스로 일괄, 메뉴 "모든 브랜치 보기"로 필터 해제) |
@@ -54,11 +55,11 @@ python run.py [저장소_경로]
 | 보기 | 메뉴 → Reflog, 라이트/다크 테마 전환(선택 저장, Qt 다크모드 동기화 무시) |
 | 저장소 | 좌측 상단 목록(최근 연 저장소, 최대 10개) 클릭으로 전환 |
 | 저장소 | 목록 각 항목에 상태 점(회색=경로 없음/닫힘, 주황=변경 있음, 파랑=ahead·behind 있음, 초록=정상) |
+| 저장소 | 메뉴 → ".gitignore 편집…" — 저장소 루트의 .gitignore 를 직접 만들거나 수정 |
 
 ## 아직 없는 것 (다음 단계 후보)
 
 - 헝크 내부 **라인** 단위 스테이징(헝크 단위까지는 지원)
-- side-by-side diff, .gitignore 편집기
 - 서브모듈
 - 커밋 그래프 곡선 렌더링(현재는 직선)
 
@@ -70,7 +71,7 @@ gitgui/
   app.py              QApplication 부트스트랩
   gitclient.py        git subprocess 래퍼 + dataclass (GitClient / Commit / Ref / RepoStatus …)
   models.py           Qt 모델 + 커밋 그래프 레인 계산(build_graph)
-  widgets.py          DiffView(색상 diff) · GraphDelegate(그래프 컬럼 페인팅)
+  widgets.py          DiffPanel(통합/나란히 보기 diff) · GraphDelegate(그래프 컬럼 페인팅)
   workers.py          fetch/pull/push 등 비동기 실행 헬퍼
   mainwindow.py       레이아웃 · 액션 · 이벤트 배선
 ```

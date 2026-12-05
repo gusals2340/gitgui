@@ -5,12 +5,12 @@ from __future__ import annotations
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QPainter, QPen, QTextCharFormat,
                            QTextCursor)
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox,
-                               QHBoxLayout, QInputDialog, QLabel, QMenu,
-                               QMessageBox, QPlainTextEdit, QPushButton,
-                               QSplitter, QStyle, QStyledItemDelegate,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog,
+                               QDialogButtonBox, QHBoxLayout, QInputDialog,
+                               QLabel, QMenu, QMessageBox, QPlainTextEdit,
+                               QPushButton, QSplitter, QStackedWidget,
+                               QStyle, QStyledItemDelegate, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .gitclient import GitError
 
@@ -123,6 +123,167 @@ class DiffView(QPlainTextEdit):
         menu.exec(self.viewport().mapToGlobal(pos))
 
 
+class _DiffPane(QPlainTextEdit):
+    """나란히 보기의 한쪽 컬럼(읽기 전용)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setLineWrapMode(QPlainTextEdit.NoWrap)
+        f = QFont("Consolas")
+        f.setStyleHint(QFont.Monospace)
+        f.setPointSize(10)
+        self.setFont(f)
+
+
+class SideBySideDiffView(QWidget):
+    """unified diff 텍스트를 좌(이전)/우(이후) 두 컬럼으로 나눠 보여준다.
+
+    같은 헝크 안에서 연속된 '-' 줄들과 연속된 '+' 줄들을 줄 단위로 나란히
+    짝지어 배치한다(개수가 다르면 짧은 쪽을 빈 줄로 채움) — diff-to-side-by-side
+    변환의 표준적인 방식으로, 완벽한 줄 단위 정렬은 아니지만 리뷰용으로 충분하다.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(1)
+        self.left = _DiffPane(self)
+        self.right = _DiffPane(self)
+        lay.addWidget(self.left)
+        lay.addWidget(self.right)
+
+        self._syncing = False
+        self.left.verticalScrollBar().valueChanged.connect(
+            lambda v: self._sync(self.right, v))
+        self.right.verticalScrollBar().valueChanged.connect(
+            lambda v: self._sync(self.left, v))
+
+    def _sync(self, other, value):
+        if self._syncing:
+            return
+        self._syncing = True
+        other.verticalScrollBar().setValue(value)
+        self._syncing = False
+
+    def show_text(self, text: str):
+        left_lines, right_lines, lfmt, rfmt = self._split(text or "")
+        self._fill(self.left, left_lines, lfmt)
+        self._fill(self.right, right_lines, rfmt)
+
+    @staticmethod
+    def _fill(pane, lines, fmts):
+        pane.setPlainText("\n".join(lines))
+        cur = pane.textCursor()
+        block = pane.document().firstBlock()
+        i = 0
+        while block.isValid():
+            fmt = fmts[i] if i < len(fmts) else None
+            if fmt is not None:
+                cur.setPosition(block.position())
+                cur.setPosition(block.position() + block.length() - 1, QTextCursor.KeepAnchor)
+                cur.setCharFormat(fmt)
+            block = block.next()
+            i += 1
+
+    @staticmethod
+    def _split(text):
+        fmt_add = DiffView._mk("#e6ffed", "#22863a")
+        fmt_del = DiffView._mk("#ffeef0", "#b31d28")
+        fmt_hunk = DiffView._mk("#f1f8ff", "#005cc5")
+        fmt_meta = DiffView._mk(None, "#6a737d")
+
+        left, right, lfmt, rfmt = [], [], [], []
+        dels, adds = [], []
+
+        def flush():
+            n = max(len(dels), len(adds))
+            for i in range(n):
+                d = dels[i] if i < len(dels) else ""
+                a = adds[i] if i < len(adds) else ""
+                left.append(d)
+                lfmt.append(fmt_del if d else None)
+                right.append(a)
+                rfmt.append(fmt_add if a else None)
+            dels.clear()
+            adds.clear()
+
+        lines = text.split("\n")
+        if lines and lines[-1] == "":
+            lines = lines[:-1]
+        for line in lines:
+            if line.startswith(("diff ", "index ", "+++", "---", "new file",
+                                "deleted file", "similarity ", "rename ",
+                                "old mode", "new mode")):
+                flush()
+                left.append(line); lfmt.append(fmt_meta)
+                right.append(line); rfmt.append(fmt_meta)
+            elif line.startswith("@@"):
+                flush()
+                left.append(line); lfmt.append(fmt_hunk)
+                right.append(line); rfmt.append(fmt_hunk)
+            elif line.startswith("-"):
+                dels.append(line)
+            elif line.startswith("+"):
+                adds.append(line)
+            else:
+                flush()
+                left.append(line); lfmt.append(None)
+                right.append(line); rfmt.append(None)
+        flush()
+        return left, right, lfmt, rfmt
+
+
+class DiffPanel(QWidget):
+    """통합 diff 뷰 / 나란히 보기를 토글할 수 있는 diff 패널.
+
+    DiffView 와 같은 show_text(text, path, staged) 인터페이스를 그대로 쓸 수
+    있게 감싸서, 기존 mainwindow.py 호출부를 바꾸지 않아도 되게 한다.
+    """
+
+    def __init__(self, parent=None, interactive: bool = False):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+
+        toggle_row = QHBoxLayout()
+        toggle_row.addStretch(1)
+        self._side_cb = QCheckBox("나란히 보기")
+        self._side_cb.toggled.connect(self._toggle)
+        toggle_row.addWidget(self._side_cb)
+        lay.addLayout(toggle_row)
+
+        self._stack = QStackedWidget()
+        self.unified = DiffView(interactive=interactive)
+        self._side = SideBySideDiffView()
+        self._stack.addWidget(self.unified)
+        self._stack.addWidget(self._side)
+        lay.addWidget(self._stack)
+
+        self._last_text = ""
+
+    @property
+    def on_hunk_action(self):
+        return self.unified.on_hunk_action
+
+    @on_hunk_action.setter
+    def on_hunk_action(self, fn):
+        self.unified.on_hunk_action = fn
+
+    def _toggle(self, checked):
+        self._stack.setCurrentIndex(1 if checked else 0)
+        if checked:
+            self._side.show_text(self._last_text)
+
+    def show_text(self, text: str, path: str = None, staged: bool = False):
+        self._last_text = text or ""
+        self.unified.show_text(text, path=path, staged=staged)
+        if self._side_cb.isChecked():
+            self._side.show_text(self._last_text)
+
+
 class TextDialog(QDialog):
     """Blame / 파일 히스토리처럼 읽기 전용 텍스트를 보여주는 간단한 창."""
 
@@ -141,6 +302,32 @@ class TextDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
         lay.addWidget(view)
+
+
+class GitignoreDialog(QDialog):
+    """저장소 루트의 .gitignore 를 직접 편집하는 창."""
+
+    def __init__(self, parent, text: str):
+        super().__init__(parent)
+        self.setWindowTitle(".gitignore 편집")
+        self.resize(700, 500)
+        lay = QVBoxLayout(self)
+        self.editor = QPlainTextEdit(self)
+        self.editor.setLineWrapMode(QPlainTextEdit.NoWrap)
+        f = QFont("Consolas")
+        f.setStyleHint(QFont.Monospace)
+        f.setPointSize(10)
+        self.editor.setFont(f)
+        self.editor.setPlainText(text)
+        lay.addWidget(self.editor)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    def text(self) -> str:
+        return self.editor.toPlainText()
 
 
 class InteractiveRebaseDialog(QDialog):

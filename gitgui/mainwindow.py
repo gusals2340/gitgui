@@ -19,8 +19,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
 
 from .gitclient import Commit, GitClient, GitError
 from .models import FileChangeModel, LogModel
-from .widgets import (ConflictResolveDialog, DiffView, GraphDelegate,
-                      InteractiveRebaseDialog, RemoteManagerDialog, TextDialog)
+from .widgets import (ConflictResolveDialog, DiffPanel, GitignoreDialog,
+                      GraphDelegate, InteractiveRebaseDialog,
+                      RemoteManagerDialog, TextDialog)
 from .workers import run_async
 
 
@@ -182,7 +183,7 @@ class MainWindow(QMainWindow):
         ml.addLayout(commit_row)
         v.addWidget(mid)
 
-        self.wt_diff = DiffView(interactive=True)
+        self.wt_diff = DiffPanel(interactive=True)
         self.wt_diff.on_hunk_action = self._hunk_action
         v.addWidget(self.wt_diff)
         v.setSizes([240, 170, 320])
@@ -232,7 +233,7 @@ class MainWindow(QMainWindow):
         self.commit_files_view = self._file_view(
             self.commit_files_model, self._show_commit_file_diff, interactive=False)
         v.addWidget(self._titled(self.commit_files_view, "변경된 파일"))
-        self.log_diff = DiffView()
+        self.log_diff = DiffPanel()
         v.addWidget(self.log_diff)
         v.setSizes([160, 400])
         return v
@@ -270,6 +271,7 @@ class MainWindow(QMainWindow):
         m_repo = self.menuBar().addMenu("저장소")
         self._act(m_repo, "열기…", self.choose_repo, "Ctrl+O")
         self._act(m_repo, "새로고침", self.refresh, "F5")
+        self._act(m_repo, ".gitignore 편집…", self._edit_gitignore)
         m_repo.addSeparator()
         self._act(m_repo, "종료", self.close, "Ctrl+Q")
 
@@ -762,6 +764,20 @@ class MainWindow(QMainWindow):
             return
         RemoteManagerDialog(self, self.client).exec()
         self.refresh()
+
+    def _edit_gitignore(self):
+        if not self.client:
+            return
+        path = os.path.join(self.client.workdir, ".gitignore")
+        text = ""
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        dlg = GitignoreDialog(self, text)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(dlg.text())
+            self.refresh()
 
     # ------------------------------------------------------------- stash
     def stash_save(self):
