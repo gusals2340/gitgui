@@ -120,6 +120,7 @@ class MainWindow(QMainWindow):
 
         # --- 상태바 ---
         self.status_label = QLabel("저장소 없음")
+        self.status_label.setTextFormat(Qt.RichText)
         self.statusBar().addWidget(self.status_label)
 
         # --- 진행중 작업 배너(충돌 해결 후 계속/건너뛰기/중단) ---
@@ -488,7 +489,12 @@ class MainWindow(QMainWindow):
             ab.append(f"↑{st.ahead}")
         if st.behind:
             ab.append(f"↓{st.behind}")
-        up = f"  ⟶ {st.upstream}" if st.upstream else ""
+        # 업스트림이 없으면 "지금 내가 있는 곳"이 로컬에만 있다는 뜻 — 색만으로는
+        # 구분이 안 된다는 피드백이 있어 글자로 명시한다.
+        if st.upstream:
+            up = f"  ⟶ {st.upstream}"
+        else:
+            up = '  <span style="color:#d29922;font-weight:bold;">[로컬 전용 — 원격에 없음]</span>'
         self.status_label.setText(
             f"브랜치: {st.branch}{up}  {' '.join(ab)}   "
             f"변경 {len(st.unstaged)} · 스테이지 {len(st.staged)} · 충돌 {len(st.conflicts)}")

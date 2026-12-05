@@ -6,6 +6,8 @@ import datetime as _dt
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 
+from .widgets import status_icon
+
 
 # --------------------------------------------------------------------- graph
 def build_graph(commits: list) -> int:
@@ -156,6 +158,8 @@ class FileChangeModel(QAbstractTableModel):
             if index.column() == 0:
                 return fc.display_status
             return fc.path if not fc.orig_path else f"{fc.orig_path} → {fc.path}"
+        if role == Qt.DecorationRole and index.column() == 0:
+            return status_icon(fc.status_code)
         if role == Qt.UserRole:
             return fc
         return None

@@ -57,6 +57,14 @@ class FileChange:
             "C": "복사", "?": "추적안함", "!": "무시됨", "T": "타입변경",
         }.get(code.strip(), code.strip() or "?")
 
+    @property
+    def status_code(self) -> str:
+        """목록에서 색 아이콘으로 구분하기 위한 한 글자 코드(git 포셀린 코드 그대로)."""
+        if self.conflicted:
+            return "U"
+        code = (self.index_status if self.staged else self.work_status).strip()
+        return code if code in ("M", "A", "D", "R", "C", "T", "?", "!") else "M"
+
 
 @dataclass
 class Commit:

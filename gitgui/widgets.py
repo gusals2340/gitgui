@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtGui import (QColor, QFont, QPainter, QPen, QPixmap,
+from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPen, QPixmap,
                            QTextCharFormat, QTextCursor)
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QHBoxLayout, QInputDialog,
@@ -22,6 +22,35 @@ LANE_COLORS = [
     "#2f7bd6", "#2ca05a", "#c85b28", "#8a4fbd", "#c9a227",
     "#3aa8a8", "#c2417f", "#5b6b7a",
 ]
+
+
+# 파일 상태 코드 -> (배경색, 기호). +(추가)/−(삭제)처럼 기호로도 구분되게 한다.
+_FILE_STATUS_STYLE = {
+    "A": ("#2ea043", "+"), "D": ("#f85149", "−"), "M": ("#d29922", "M"),
+    "R": ("#8957e5", "R"), "C": ("#8957e5", "C"), "T": ("#388bfd", "T"),
+    "?": ("#8b949e", "?"), "!": ("#8b949e", "!"), "U": ("#f85149", "!"),
+}
+
+
+def status_icon(code: str, size: int = 14) -> QIcon:
+    """파일 상태 한 글자 코드를 색 배지 아이콘으로: 목록 텍스트("수정"/"추가" 등)를
+    그대로 두고 아이콘만 덧붙여 한눈에 구분되게 한다(가시성 보강)."""
+    color, symbol = _FILE_STATUS_STYLE.get(code, ("#8b949e", "?"))
+    pix = QPixmap(size, size)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setBrush(QColor(color))
+    p.setPen(Qt.NoPen)
+    p.drawRoundedRect(0, 0, size, size, 3, 3)
+    f = QFont()
+    f.setBold(True)
+    f.setPointSize(int(size * 0.55))
+    p.setFont(f)
+    p.setPen(QColor("white"))
+    p.drawText(pix.rect(), Qt.AlignCenter, symbol)
+    p.end()
+    return QIcon(pix)
 
 
 _AVATAR_COLORS = ["#5c6bc0", "#26a69a", "#ef5350", "#8d6e63", "#7e57c2",
@@ -89,6 +118,8 @@ class DiffView(QPlainTextEdit):
         self._ctx_staged = False
         self._header = ""
         self._hunk_spans: list = []   # [(start_block, end_block, hunk_text), ...]
+        self._nav_hunks: list = []    # [(start_block, end_block), ...] — 다음/이전 변경 이동용(파일 여러 개 섞여도 동작)
+        self._nav_index = -1
         self.on_hunk_action = None    # Callable[[str, str, str], None] (action, path, patch)
         if interactive:
             self.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -150,7 +181,7 @@ class DiffView(QPlainTextEdit):
     def show_text(self, text: str, path: str = None, staged: bool = False):
         self.clear()
         self._ctx_path, self._ctx_staged = path, staged
-        self._header, self._hunk_spans = "", []
+        self._header, self._hunk_spans, self._nav_hunks, self._nav_index = "", [], [], -1
         if not text:
             self.setPlainText("(변경 없음)")
             return
@@ -168,6 +199,17 @@ class DiffView(QPlainTextEdit):
                     if i == len(lines) or lines[i].startswith("@@"):
                         self._hunk_spans.append((start, i - 1, "\n".join(lines[start:i]) + "\n"))
                         start = i
+
+        # 다음/이전 변경 이동용 헝크 경계 — 파일 여러 개가 섞인 diff(커밋 전체 diff)도 지원.
+        # 헝크(@@)부터 다음 헝크나 다음 파일 헤더(diff --git) 직전까지를 한 구간으로 본다.
+        starts = [i for i, l in enumerate(lines) if l.startswith("@@")]
+        for idx, s in enumerate(starts):
+            end = starts[idx + 1] - 1 if idx + 1 < len(starts) else len(lines) - 1
+            for j in range(s + 1, end + 1):
+                if lines[j].startswith("diff --git"):
+                    end = j - 1
+                    break
+            self._nav_hunks.append((s, end))
 
         cur = self.textCursor()
         block = self.document().firstBlock()
@@ -189,6 +231,27 @@ class DiffView(QPlainTextEdit):
                 cur.setCharFormat(fmt)
             block = block.next()
         self.moveCursor(QTextCursor.Start)
+
+    # ------------------------------------------------- 이전/다음 변경으로 이동
+    def goto_next_hunk(self):
+        self._goto_hunk(1)
+
+    def goto_prev_hunk(self):
+        self._goto_hunk(-1)
+
+    def _goto_hunk(self, direction: int):
+        if not self._nav_hunks:
+            return
+        self._nav_index = (self._nav_index + direction) % len(self._nav_hunks)
+        start_block, end_block = self._nav_hunks[self._nav_index]
+        start = self.document().findBlockByNumber(start_block)
+        end = self.document().findBlockByNumber(end_block)
+        if not start.isValid():
+            return
+        cur = QTextCursor(start)
+        cur.setPosition(end.position() + max(0, end.length() - 1), QTextCursor.KeepAnchor)
+        self.setTextCursor(cur)
+        self.centerCursor()
 
     def _show_hunk_menu(self, pos):
         if not self._hunk_spans or not self.on_hunk_action:
@@ -336,6 +399,14 @@ class DiffPanel(QWidget):
         lay.setSpacing(2)
 
         toggle_row = QHBoxLayout()
+        self._prev_hunk_btn = QPushButton("▲ 이전 변경")
+        self._prev_hunk_btn.setToolTip("이전으로 변경된 부분으로 이동해 강조 표시")
+        self._prev_hunk_btn.clicked.connect(lambda: self.unified.goto_prev_hunk())
+        self._next_hunk_btn = QPushButton("▼ 다음 변경")
+        self._next_hunk_btn.setToolTip("다음으로 변경된 부분으로 이동해 강조 표시")
+        self._next_hunk_btn.clicked.connect(lambda: self.unified.goto_next_hunk())
+        toggle_row.addWidget(self._prev_hunk_btn)
+        toggle_row.addWidget(self._next_hunk_btn)
         toggle_row.addStretch(1)
         self._side_cb = QCheckBox("나란히 보기")
         self._side_cb.toggled.connect(self._toggle)
@@ -369,6 +440,9 @@ class DiffPanel(QWidget):
         self.unified.show_text(text, path=path, staged=staged)
         if self._side_cb.isChecked():
             self._side.show_text(self._last_text)
+        has_hunks = bool(self.unified._nav_hunks)
+        self._prev_hunk_btn.setEnabled(has_hunks)
+        self._next_hunk_btn.setEnabled(has_hunks)
 
 
 class TextDialog(QDialog):
