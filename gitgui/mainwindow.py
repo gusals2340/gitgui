@@ -326,7 +326,7 @@ class MainWindow(QMainWindow):
         if d:
             self.open_repo(d)
 
-    def open_repo(self, path: str, silent=False):
+    def open_repo(self, path: str, silent=False, reorder: bool = True):
         try:
             top = GitClient.find_repo(path)
         except FileNotFoundError:
@@ -344,16 +344,23 @@ class MainWindow(QMainWindow):
         self._current_commit = None
         self.settings.setValue("last_repo", top)
         self.setWindowTitle(f"GitGui — {top}")
-        self._remember_repo(top)
+        self._remember_repo(top, reorder=reorder)
         self.refresh()
 
-    def _remember_repo(self, path: str):
-        """최근 연 저장소 목록에 추가하고(맨 위로), 좌측 목록을 다시 그린다."""
+    def _remember_repo(self, path: str, reorder: bool = True):
+        """최근 연 저장소 목록에 추가하고 좌측 목록을 다시 그린다.
+
+        reorder=True(기본, 새 경로를 열었을 때): 맨 위로 올린다(MRU).
+        reorder=False(목록에서 이미 있는 항목을 클릭했을 때): 사용자가 클릭한
+        자리 그대로 둔다 — 클릭할 때마다 제멋대로 맨 위로 튀어 오르면 안 된다.
+        """
         recents = self.settings.value("recent_repos", [])
         if isinstance(recents, str):
             recents = [recents]
-        recents = [r for r in recents if os.path.normcase(r) != os.path.normcase(path)]
-        recents.insert(0, path)
+        already_listed = any(os.path.normcase(r) == os.path.normcase(path) for r in recents)
+        if reorder or not already_listed:
+            recents = [r for r in recents if os.path.normcase(r) != os.path.normcase(path)]
+            recents.insert(0, path)
         recents = recents[:10]
         self.settings.setValue("recent_repos", recents)
         self._populate_repo_list(recents, current=path)
@@ -404,7 +411,7 @@ class MainWindow(QMainWindow):
     def _repo_list_clicked(self, item: QListWidgetItem):
         path = item.data(Qt.UserRole)
         if path and (not self.client or os.path.normcase(path) != os.path.normcase(self.client.workdir)):
-            self.open_repo(path)
+            self.open_repo(path, reorder=False)
 
     # ------------------------------------------------------------- refresh
     def _checked_ref_names(self, refs) -> list:

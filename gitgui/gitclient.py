@@ -217,12 +217,19 @@ class GitClient:
         return commits
 
     def log(self, limit=800, refs: Optional[list] = None) -> list:
-        """refs=None 이면 --all(모든 레퍼런스). refs=[] 면 그냥 HEAD. 아니면 그 이름들만."""
+        """refs=None 이면 --all(모든 레퍼런스). refs=[] 면 그냥 HEAD. 아니면 그 이름들만.
+
+        브랜치 이름과 같은 이름의 파일/디렉터리가 저장소 루트에 있으면(예:
+        "master" 라는 브랜치 + "master/" 디렉터리) git 이 revision 인지 path 인지
+        모호하다며 에러를 내고 커밋을 하나도 못 돌려준다 — 그래프가 통째로
+        안 보이는 버그였다. 뒤에 "--" 를 붙여 전부 revision 이라고 못박는다.
+        """
         args = ["log", f"--pretty=format:{self._LOG_FMT}", f"-n{limit}", "--date-order"]
         if refs is None:
             args.append("--all")
-        else:
+        elif refs:
             args.extend(refs)
+            args.append("--")
         return self._parse_commits(self._run(*args, check=False))
 
     def commits_between(self, base: str, tip: str = "HEAD") -> list:
