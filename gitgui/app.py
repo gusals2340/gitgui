@@ -6,10 +6,12 @@ import sys
 
 from PySide6.QtWidgets import QApplication
 
+from . import crashlog
 from .mainwindow import MainWindow
 
 
 def main(argv=None):
+    crashlog.install()
     argv = list(argv or [])
     app = QApplication(sys.argv[:1] + argv)
     app.setApplicationName("GitGui")

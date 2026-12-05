@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 
 from PySide6.QtCore import QSettings, Qt
@@ -334,6 +335,11 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "저장소 아님", f"Git 저장소가 아닙니다:\n{path}")
             return
         self.client = GitClient(top)
+        # 브랜치 체크박스 필터는 ref 이름(예: "refs/heads/master")으로 저장되는데,
+        # 저장소를 바꿔도 같은 이름이 쓰일 수 있어 이전 저장소의 필터가 그대로
+        # 적용되면서 그래프가 통째로 안 보이는 버그가 있었다. 저장소를 열 때마다 비운다.
+        self._ref_filter = {}
+        self._current_commit = None
         self.settings.setValue("last_repo", top)
         self.setWindowTitle(f"GitGui — {top}")
         self._remember_repo(top)
@@ -407,6 +413,16 @@ class MainWindow(QMainWindow):
         if not self.client:
             return
         try:
+            self._refresh_impl()
+        except Exception as e:
+            from . import crashlog
+            crashlog.log_exception(*sys.exc_info(), context="refresh()")
+            QMessageBox.critical(
+                self, "내부 오류",
+                f"새로고침 중 예상치 못한 오류가 발생했습니다(로그에 남겼습니다):\n\n{e}")
+
+    def _refresh_impl(self):
+        try:
             st = self.client.status()
             refs = self.client.refs()
             stashes = self.client.stashes()
@@ -440,6 +456,9 @@ class MainWindow(QMainWindow):
         if commits:
             self.log_view.selectRow(0)
             self._log_selection()
+        elif refs and any(not v for v in self._ref_filter.values()):
+            self.statusBar().showMessage(
+                "브랜치 필터로 모든 커밋이 숨겨졌습니다 — 보기 메뉴의 '모든 브랜치 보기'를 확인하세요.", 8000)
 
         ab = []
         if st.ahead:
