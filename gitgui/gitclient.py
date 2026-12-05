@@ -283,6 +283,21 @@ class GitClient:
     def remotes(self) -> list:
         return [l for l in self._run("remote").splitlines() if l.strip()]
 
+    def remote_url(self, name: str) -> str:
+        return self._run("remote", "get-url", name, check=False).strip()
+
+    def remote_add(self, name: str, url: str):
+        return self._run("remote", "add", name, url)
+
+    def remote_remove(self, name: str):
+        return self._run("remote", "remove", name)
+
+    def remote_rename(self, old: str, new: str):
+        return self._run("remote", "rename", old, new)
+
+    def remote_set_url(self, name: str, url: str):
+        return self._run("remote", "set-url", name, url)
+
     # ------------------------------------------------------------------ diff
     def diff(self, path: str, staged: bool, conflicted: bool = False) -> str:
         if conflicted:

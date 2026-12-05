@@ -6,10 +6,13 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QPainter, QPen, QTextCharFormat,
                            QTextCursor)
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox,
-                               QHBoxLayout, QLabel, QMenu, QPlainTextEdit,
-                               QPushButton, QSplitter, QStyle,
-                               QStyledItemDelegate, QTableWidget,
-                               QTableWidgetItem, QVBoxLayout, QWidget)
+                               QHBoxLayout, QInputDialog, QLabel, QMenu,
+                               QMessageBox, QPlainTextEdit, QPushButton,
+                               QSplitter, QStyle, QStyledItemDelegate,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout,
+                               QWidget)
+
+from .gitclient import GitError
 
 # 레인 색상(8색 순환)
 LANE_COLORS = [
@@ -278,6 +281,100 @@ class ConflictResolveDialog(QDialog):
 
     def resolved_text(self) -> str:
         return self.editor.toPlainText()
+
+
+class RemoteManagerDialog(QDialog):
+    """원격(remote) 추가/삭제/이름변경/URL변경을 즉시 적용하는 창."""
+
+    def __init__(self, parent, client):
+        super().__init__(parent)
+        self.client = client
+        self.setWindowTitle("원격 관리")
+        self.resize(560, 320)
+        lay = QVBoxLayout(self)
+
+        self.table = QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels(["이름", "URL"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SingleSelection)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        lay.addWidget(self.table)
+
+        btn_row = QHBoxLayout()
+        for text, slot in [("추가…", self._add), ("삭제", self._remove),
+                           ("이름 변경…", self._rename), ("URL 변경…", self._set_url)]:
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            btn_row.addWidget(b)
+        btn_row.addStretch(1)
+        lay.addLayout(btn_row)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.accept)
+        lay.addWidget(buttons)
+
+        self._reload()
+
+    def _reload(self):
+        self.table.setRowCount(0)
+        for name in self.client.remotes():
+            try:
+                url = self.client.remote_url(name)
+            except GitError:
+                url = ""
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            self.table.setItem(row, 0, QTableWidgetItem(name))
+            self.table.setItem(row, 1, QTableWidgetItem(url))
+
+    def _selected_name(self):
+        row = self.table.currentRow()
+        return self.table.item(row, 0).text() if row >= 0 else None
+
+    def _run(self, fn):
+        try:
+            fn()
+        except GitError as e:
+            QMessageBox.critical(self, "git 오류", str(e))
+        self._reload()
+
+    def _add(self):
+        name, ok = QInputDialog.getText(self, "원격 추가", "이름:")
+        if not ok or not name:
+            return
+        url, ok = QInputDialog.getText(self, "원격 추가", "URL:")
+        if not ok or not url:
+            return
+        self._run(lambda: self.client.remote_add(name, url))
+
+    def _remove(self):
+        name = self._selected_name()
+        if not name:
+            return
+        if QMessageBox.question(self, "원격 삭제", f"'{name}' 을(를) 삭제할까요?") != QMessageBox.Yes:
+            return
+        self._run(lambda: self.client.remote_remove(name))
+
+    def _rename(self):
+        name = self._selected_name()
+        if not name:
+            return
+        new, ok = QInputDialog.getText(self, "이름 변경", "새 이름:", text=name)
+        if not ok or not new or new == name:
+            return
+        self._run(lambda: self.client.remote_rename(name, new))
+
+    def _set_url(self):
+        name = self._selected_name()
+        if not name:
+            return
+        cur_url = self.table.item(self.table.currentRow(), 1).text()
+        url, ok = QInputDialog.getText(self, "URL 변경", "새 URL:", text=cur_url)
+        if not ok or not url:
+            return
+        self._run(lambda: self.client.remote_set_url(name, url))
 
 
 class GraphDelegate(QStyledItemDelegate):

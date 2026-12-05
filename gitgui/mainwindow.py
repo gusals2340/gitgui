@@ -10,7 +10,7 @@ from PySide6.QtGui import (QAction, QActionGroup, QColor, QIcon,
                            QKeySequence, QPainter, QPalette, QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QDialog, QFileDialog, QHBoxLayout, QInputDialog,
-                               QLabel, QListWidget, QListWidgetItem,
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
                                QPushButton, QSplitter, QStackedWidget,
                                QStyleFactory, QTableView, QTreeWidget,
@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
 from .gitclient import Commit, GitClient, GitError
 from .models import FileChangeModel, LogModel
 from .widgets import (ConflictResolveDialog, DiffView, GraphDelegate,
-                      InteractiveRebaseDialog, TextDialog)
+                      InteractiveRebaseDialog, RemoteManagerDialog, TextDialog)
 from .workers import run_async
 
 
@@ -188,6 +188,24 @@ class MainWindow(QMainWindow):
         return v
 
     def _build_log_graph(self) -> QWidget:
+        wrap = QWidget()
+        wrap_lay = QVBoxLayout(wrap)
+        wrap_lay.setContentsMargins(0, 0, 0, 0)
+        wrap_lay.setSpacing(2)
+
+        search_row = QHBoxLayout()
+        self.log_search = QLineEdit()
+        self.log_search.setPlaceholderText("메시지/작성자 검색 후 Enter…")
+        self.log_search.returnPressed.connect(lambda: self._log_search_step(1))
+        search_row.addWidget(self.log_search)
+        prev_btn = QPushButton("◀ 이전")
+        prev_btn.clicked.connect(lambda: self._log_search_step(-1))
+        next_btn = QPushButton("다음 ▶")
+        next_btn.clicked.connect(lambda: self._log_search_step(1))
+        search_row.addWidget(prev_btn)
+        search_row.addWidget(next_btn)
+        wrap_lay.addLayout(search_row)
+
         self.log_model = LogModel()
         self.log_view = QTableView()
         self.log_view.setModel(self.log_model)
@@ -204,7 +222,8 @@ class MainWindow(QMainWindow):
         self.log_view.selectionModel().selectionChanged.connect(self._log_selection)
         self.log_view.setContextMenuPolicy(Qt.CustomContextMenu)
         self.log_view.customContextMenuRequested.connect(self._log_menu)
-        return self.log_view
+        wrap_lay.addWidget(self.log_view)
+        return wrap
 
     def _build_commit_page(self) -> QWidget:
         v = QSplitter(Qt.Vertical)
@@ -258,6 +277,8 @@ class MainWindow(QMainWindow):
         self._act(m_remote, "Pull", self.do_pull)
         self._act(m_remote, "Pull (rebase)", lambda: self.do_pull(rebase=True))
         self._act(m_remote, "Push", self.do_push)
+        m_remote.addSeparator()
+        self._act(m_remote, "원격 관리…", self._manage_remotes)
 
         m_branch = self.menuBar().addMenu("브랜치")
         self._act(m_branch, "새 브랜치…", self.new_branch_here)
@@ -717,6 +738,12 @@ class MainWindow(QMainWindow):
         else:
             self._async(self.client.push, "Push")
 
+    def _manage_remotes(self):
+        if not self.client:
+            return
+        RemoteManagerDialog(self, self.client).exec()
+        self.refresh()
+
     # ------------------------------------------------------------- stash
     def stash_save(self):
         if not self.client:
@@ -813,6 +840,24 @@ class MainWindow(QMainWindow):
             files, text = [], str(e)
         self.commit_files_model.set_items(files)
         self.log_diff.show_text(text)
+
+    def _log_search_step(self, direction: int):
+        text = self.log_search.text().strip().lower()
+        if not text:
+            return
+        n = self.log_model.rowCount()
+        if n == 0:
+            return
+        rows = self._selected_rows(self.log_view)
+        start = rows[0] if rows else -1
+        for i in range(1, n + 1):
+            row = (start + direction * i) % n
+            c = self.log_model.commit_at(row)
+            if c and (text in c.subject.lower() or text in c.author_name.lower()):
+                self.log_view.selectRow(row)
+                self.log_view.scrollTo(self.log_model.index(row, 0))
+                return
+        self.statusBar().showMessage(f"'{text}' 검색 결과 없음", 3000)
 
     def _show_commit_file_diff(self, view):
         rows = self._selected_rows(view)
