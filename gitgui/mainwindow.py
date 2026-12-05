@@ -9,16 +9,16 @@ from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QIcon,
                            QKeySequence, QPainter, QPalette, QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
-                               QFileDialog, QHBoxLayout, QInputDialog, QLabel,
-                               QListWidget, QListWidgetItem, QMainWindow, QMenu,
-                               QMessageBox, QPlainTextEdit, QPushButton,
-                               QSplitter, QStackedWidget, QStyleFactory,
-                               QTableView, QTreeWidget, QTreeWidgetItem,
-                               QVBoxLayout, QWidget)
+                               QDialog, QFileDialog, QHBoxLayout, QInputDialog,
+                               QLabel, QListWidget, QListWidgetItem,
+                               QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
+                               QPushButton, QSplitter, QStackedWidget,
+                               QStyleFactory, QTableView, QTreeWidget,
+                               QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .gitclient import Commit, GitClient, GitError
 from .models import FileChangeModel, LogModel
-from .widgets import DiffView, GraphDelegate, TextDialog
+from .widgets import DiffView, GraphDelegate, InteractiveRebaseDialog, TextDialog
 from .workers import run_async
 
 
@@ -50,6 +50,7 @@ class MainWindow(QMainWindow):
         self.client: GitClient | None = None
         self._ref_filter: dict = {}   # ref.full -> 로그 그래프에 포함할지(체크박스 상태)
         self._current_commit: str | None = None   # 우측 파일 패널이 보여주는 커밋 해시
+        self._current_op: str = ""   # 진행 중인 merge/rebase/cherry-pick ("" 면 없음)
 
         self._apply_theme(self.settings.value("theme", "light"))
         self._build_ui()
@@ -119,9 +120,21 @@ class MainWindow(QMainWindow):
         self.status_label = QLabel("저장소 없음")
         self.statusBar().addWidget(self.status_label)
 
-        # --- 진행중 작업 배너 ---
-        self.op_banner = QLabel()
-        self.op_banner.setStyleSheet("background:#fff3cd;color:#7a5c00;padding:4px 8px;")
+        # --- 진행중 작업 배너(충돌 해결 후 계속/건너뛰기/중단) ---
+        self.op_banner = QWidget()
+        self.op_banner.setStyleSheet("background:#fff3cd;color:#7a5c00;")
+        op_lay = QHBoxLayout(self.op_banner)
+        op_lay.setContentsMargins(8, 2, 4, 2)
+        self.op_label = QLabel()
+        op_lay.addWidget(self.op_label)
+        self.op_continue_btn = QPushButton("계속")
+        self.op_continue_btn.clicked.connect(self._op_continue)
+        self.op_skip_btn = QPushButton("건너뛰기")
+        self.op_skip_btn.clicked.connect(self._op_skip)
+        self.op_abort_btn = QPushButton("중단")
+        self.op_abort_btn.clicked.connect(self._op_abort)
+        for b in (self.op_continue_btn, self.op_skip_btn, self.op_abort_btn):
+            op_lay.addWidget(b)
         self.op_banner.hide()
         self.statusBar().addPermanentWidget(self.op_banner)
 
@@ -416,8 +429,10 @@ class MainWindow(QMainWindow):
             f"브랜치: {st.branch}{up}  {' '.join(ab)}   "
             f"변경 {len(st.unstaged)} · 스테이지 {len(st.staged)} · 충돌 {len(st.conflicts)}")
 
+        self._current_op = op
         if op:
-            self.op_banner.setText(f"⚠ 진행 중: {op}  —  충돌 해결 후 계속하거나 중단하세요")
+            self.op_label.setText(f"⚠ 진행 중: {op}  —  충돌 해결 후 계속하거나 중단하세요")
+            self.op_skip_btn.setVisible(op in ("rebase", "cherry-pick"))
             self.op_banner.show()
         else:
             self.op_banner.hide()
@@ -632,6 +647,18 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "git 오류", str(e))
         self.refresh()
 
+    # --------------------------------------------------------- 진행 중 작업 배너
+    def _op_continue(self):
+        self._do(lambda: self.client.operation_continue(self._current_op))
+
+    def _op_skip(self):
+        self._do(lambda: self.client.operation_skip(self._current_op))
+
+    def _op_abort(self):
+        if QMessageBox.question(self, "중단", f"{self._current_op} 을(를) 중단할까요?") != QMessageBox.Yes:
+            return
+        self._do(lambda: self.client.operation_abort(self._current_op))
+
     # ------------------------------------------------------------ network
     def _async(self, fn, label):
         self.status_label.setText(f"{label}…")
@@ -792,6 +819,8 @@ class MainWindow(QMainWindow):
         menu.addAction("체리픽", lambda: self._do(lambda: self.client.cherry_pick(c.hash)))
         menu.addAction("되돌리기(revert)", lambda: self._do(lambda: self.client.revert(c.hash)))
         menu.addSeparator()
+        menu.addAction("여기부터 인터랙티브 리베이스…", lambda: self._rebase_interactive_at(c.hash))
+        menu.addSeparator()
         for label, mode in [("Soft 리셋", "--soft"), ("Mixed 리셋", "--mixed"), ("Hard 리셋", "--hard")]:
             menu.addAction(f"현재 브랜치를 여기로 {label}",
                            lambda m=mode: self._reset_to(c.hash, m))
@@ -806,6 +835,27 @@ class MainWindow(QMainWindow):
         name, ok = QInputDialog.getText(self, "새 태그", "이름:")
         if ok and name:
             self._do(lambda: self.client.tag(name, rev))
+
+    def _rebase_interactive_at(self, base_hash):
+        if not self.client:
+            return
+        try:
+            commits = self.client.commits_between(base_hash)
+        except GitError as e:
+            QMessageBox.critical(self, "오류", str(e))
+            return
+        if not commits:
+            QMessageBox.information(self, "안내", "이 커밋 이후 리베이스할 커밋이 없습니다.")
+            return
+        dlg = InteractiveRebaseDialog(self, commits)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        todo = dlg.build_todo()
+        if not todo.strip():
+            QMessageBox.information(self, "안내", "모든 커밋을 삭제하면 리베이스할 내용이 없습니다.")
+            return
+        self.client.rebase_interactive(base_hash, todo)
+        self.refresh()
 
     def _reset_to(self, rev, mode):
         warn = "\n\n작업트리 변경이 모두 사라집니다!" if mode == "--hard" else ""

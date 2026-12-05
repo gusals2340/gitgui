@@ -5,8 +5,10 @@ from __future__ import annotations
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QPainter, QPen, QTextCharFormat,
                            QTextCursor)
-from PySide6.QtWidgets import (QDialog, QMenu, QPlainTextEdit, QStyle,
-                               QStyledItemDelegate, QVBoxLayout)
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox,
+                               QHBoxLayout, QLabel, QMenu, QPlainTextEdit,
+                               QPushButton, QStyle, QStyledItemDelegate,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 # 레인 색상(8색 순환)
 LANE_COLORS = [
@@ -135,6 +137,83 @@ class TextDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
         lay.addWidget(view)
+
+
+class InteractiveRebaseDialog(QDialog):
+    """pick/edit/squash/drop 순서를 정해 비대화형 'git rebase -i' 를 위한 todo 를 만드는 창."""
+
+    ACTIONS = ["pick", "edit", "squash", "drop"]
+
+    def __init__(self, parent, commits: list):
+        super().__init__(parent)
+        self.setWindowTitle("인터랙티브 리베이스")
+        self.resize(640, 420)
+        self._commits = list(commits)   # 과거 -> 최신 순, 화면도 같은 순서(위 = 과거)
+
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(
+            "위에서 아래로 적용됩니다(위 = 과거 커밋). 행을 선택하고 ▲▼로 순서를 바꿀 수 있습니다."))
+
+        self.table = QTableWidget(len(self._commits), 3)
+        self.table.setHorizontalHeaderLabels(["동작", "커밋", "메시지"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SingleSelection)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setColumnWidth(0, 90)
+        self.table.setColumnWidth(1, 80)
+        for row, c in enumerate(self._commits):
+            combo = QComboBox()
+            combo.addItems(self.ACTIONS)
+            self.table.setCellWidget(row, 0, combo)
+            for col, text in ((1, c.short), (2, c.subject)):
+                item = QTableWidgetItem(text)
+                item.setFlags(Qt.ItemIsEnabled)
+                self.table.setItem(row, col, item)
+        lay.addWidget(self.table)
+
+        btn_row = QHBoxLayout()
+        up = QPushButton("▲ 위로")
+        up.clicked.connect(lambda: self._move(-1))
+        down = QPushButton("▼ 아래로")
+        down.clicked.connect(lambda: self._move(1))
+        btn_row.addWidget(up)
+        btn_row.addWidget(down)
+        btn_row.addStretch(1)
+        lay.addLayout(btn_row)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    def _move(self, delta: int):
+        row = self.table.currentRow()
+        target = row + delta
+        if row < 0 or target < 0 or target >= self.table.rowCount():
+            return
+        a, b = self.table.cellWidget(row, 0), self.table.cellWidget(target, 0)
+        ai, bi = a.currentIndex(), b.currentIndex()
+        a.setCurrentIndex(bi)
+        b.setCurrentIndex(ai)
+        for col in (1, 2):
+            a_item, b_item = self.table.item(row, col), self.table.item(target, col)
+            a_text, b_text = a_item.text(), b_item.text()
+            a_item.setText(b_text)
+            b_item.setText(a_text)
+        self._commits[row], self._commits[target] = self._commits[target], self._commits[row]
+        self.table.selectRow(target)
+
+    def build_todo(self) -> str:
+        code = {"pick": "p", "edit": "e", "squash": "s"}
+        lines = []
+        for row, c in enumerate(self._commits):
+            action = self.table.cellWidget(row, 0).currentText()
+            if action == "drop":
+                continue
+            lines.append(f"{code[action]} {c.short} {c.subject}")
+        return "\n".join(lines) + ("\n" if lines else "")
 
 
 class GraphDelegate(QStyledItemDelegate):

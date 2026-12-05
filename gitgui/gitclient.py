@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -195,15 +197,10 @@ class GitClient:
         return st
 
     # ------------------------------------------------------------------- log
-    def log(self, limit=800, refs: Optional[list] = None) -> list:
-        """refs=None 이면 --all(모든 레퍼런스). refs=[] 면 그냥 HEAD. 아니면 그 이름들만."""
-        fmt = _UNIT.join(["%H", "%h", "%P", "%an", "%ae", "%at", "%D", "%s"]) + _REC
-        args = ["log", f"--pretty=format:{fmt}", f"-n{limit}", "--date-order"]
-        if refs is None:
-            args.append("--all")
-        else:
-            args.extend(refs)
-        out = self._run(*args, check=False)
+    _LOG_FMT = _UNIT.join(["%H", "%h", "%P", "%an", "%ae", "%at", "%D", "%s"]) + _REC
+
+    @staticmethod
+    def _parse_commits(out: str) -> list:
         commits = []
         for rec in out.split(_REC):
             rec = rec.strip("\n")
@@ -218,6 +215,21 @@ class GitClient:
                 refs=refs, subject=sub,
             ))
         return commits
+
+    def log(self, limit=800, refs: Optional[list] = None) -> list:
+        """refs=None 이면 --all(모든 레퍼런스). refs=[] 면 그냥 HEAD. 아니면 그 이름들만."""
+        args = ["log", f"--pretty=format:{self._LOG_FMT}", f"-n{limit}", "--date-order"]
+        if refs is None:
+            args.append("--all")
+        else:
+            args.extend(refs)
+        return self._parse_commits(self._run(*args, check=False))
+
+    def commits_between(self, base: str, tip: str = "HEAD") -> list:
+        """base(제외) ~ tip 사이 커밋, 과거 -> 최신 순(인터랙티브 리베이스 목록용)."""
+        out = self._run("log", "--reverse", f"--pretty=format:{self._LOG_FMT}",
+                        f"{base}..{tip}", check=False)
+        return self._parse_commits(out)
 
     # ------------------------------------------------------------------ refs
     def refs(self) -> list:
@@ -411,9 +423,44 @@ class GitClient:
     def rebase(self, upstream: str):
         return self._run("rebase", upstream)
 
-    def rebase_control(self, action: str):
-        # action: --continue / --abort / --skip
-        return self._run("rebase", action)
+    def rebase_interactive(self, base: str, todo_text: str) -> str:
+        """todo_text 로 git-rebase-todo 를 미리 정해서 'git rebase -i' 를 비대화형으로 돌린다.
+
+        GIT_SEQUENCE_EDITOR 에 todo_text 를 그대로 써넣고 종료하는 스크립트를 지정해,
+        실제 에디터 창을 띄우지 않고 우리가 이미 정한 pick/edit/squash/drop 순서를 적용한다.
+        edit 로 멈추거나 충돌이 나면 그대로 반환되며, current_operation() 으로 감지해 보여준다.
+        """
+        fd, script_path = tempfile.mkstemp(suffix=".py", prefix="gitgui_seqeditor_")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write("import sys\n")
+                f.write(f"TODO = {todo_text!r}\n")
+                f.write("with open(sys.argv[1], 'w', encoding='utf-8') as g:\n    g.write(TODO)\n")
+            env = os.environ.copy()
+            env["GIT_SEQUENCE_EDITOR"] = f'"{sys.executable}" "{script_path}"'
+            cmd = ["git", "-c", "core.quotepath=false", "-c", "color.ui=false", "rebase", "-i", base]
+            proc = subprocess.run(
+                cmd, cwd=self.workdir, env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                encoding="utf-8", errors="replace", creationflags=_NO_WINDOW,
+            )
+            return proc.stdout + proc.stderr
+        finally:
+            try:
+                os.remove(script_path)
+            except OSError:
+                pass
+
+    def operation_continue(self, op: str) -> str:
+        if op == "merge":
+            return self._run("commit", "--no-edit")
+        return self._run(op, "--continue")
+
+    def operation_skip(self, op: str) -> str:
+        return self._run(op, "--skip")
+
+    def operation_abort(self, op: str) -> str:
+        return self._run(op, "--abort")
 
     def cherry_pick(self, commit_hash: str):
         return self._run("cherry-pick", commit_hash)
