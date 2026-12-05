@@ -5,7 +5,8 @@ from __future__ import annotations
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QPainter, QPen, QTextCharFormat,
                            QTextCursor)
-from PySide6.QtWidgets import QPlainTextEdit, QStyledItemDelegate
+from PySide6.QtWidgets import (QDialog, QMenu, QPlainTextEdit,
+                               QStyledItemDelegate, QVBoxLayout)
 
 # 레인 색상(8색 순환)
 LANE_COLORS = [
@@ -15,9 +16,13 @@ LANE_COLORS = [
 
 
 class DiffView(QPlainTextEdit):
-    """+/- 라인에 색을 입힌 통합 diff 뷰어(읽기 전용)."""
+    """+/- 라인에 색을 입힌 통합 diff 뷰어(읽기 전용).
 
-    def __init__(self, parent=None):
+    interactive=True 이면 헝크(@@ 블록) 위에서 우클릭해
+    스테이지/언스테이지/되돌리기를 헝크 단위로 할 수 있다.
+    """
+
+    def __init__(self, parent=None, interactive: bool = False):
         super().__init__(parent)
         self.setReadOnly(True)
         self.setLineWrapMode(QPlainTextEdit.NoWrap)
@@ -30,6 +35,16 @@ class DiffView(QPlainTextEdit):
         self._fmt_hunk = self._mk("#f1f8ff", "#005cc5")
         self._fmt_meta = self._mk(None, "#6a737d")
 
+        self._interactive = interactive
+        self._ctx_path = None
+        self._ctx_staged = False
+        self._header = ""
+        self._hunk_spans: list = []   # [(start_block, end_block, hunk_text), ...]
+        self.on_hunk_action = None    # Callable[[str, str, str], None] (action, path, patch)
+        if interactive:
+            self.setContextMenuPolicy(Qt.CustomContextMenu)
+            self.customContextMenuRequested.connect(self._show_hunk_menu)
+
     @staticmethod
     def _mk(bg, fg):
         fmt = QTextCharFormat()
@@ -39,12 +54,28 @@ class DiffView(QPlainTextEdit):
             fmt.setForeground(QColor(fg))
         return fmt
 
-    def show_text(self, text: str):
+    def show_text(self, text: str, path: str = None, staged: bool = False):
         self.clear()
+        self._ctx_path, self._ctx_staged = path, staged
+        self._header, self._hunk_spans = "", []
         if not text:
             self.setPlainText("(변경 없음)")
             return
         self.setPlainText(text)
+
+        lines = text.split("\n")
+        if lines and lines[-1] == "":
+            lines = lines[:-1]
+        if self._interactive and path and lines and lines[0].startswith("diff --git"):
+            first = next((i for i, l in enumerate(lines) if l.startswith("@@")), None)
+            if first is not None:
+                self._header = "\n".join(lines[:first]) + "\n"
+                start = first
+                for i in range(first + 1, len(lines) + 1):
+                    if i == len(lines) or lines[i].startswith("@@"):
+                        self._hunk_spans.append((start, i - 1, "\n".join(lines[start:i]) + "\n"))
+                        start = i
+
         cur = self.textCursor()
         block = self.document().firstBlock()
         while block.isValid():
@@ -65,6 +96,45 @@ class DiffView(QPlainTextEdit):
                 cur.setCharFormat(fmt)
             block = block.next()
         self.moveCursor(QTextCursor.Start)
+
+    def _show_hunk_menu(self, pos):
+        if not self._hunk_spans or not self.on_hunk_action:
+            return
+        block_no = self.cursorForPosition(pos).blockNumber()
+        hunk = next((t for s, e, t in self._hunk_spans if s <= block_no <= e), None)
+        if hunk is None:
+            return
+        patch = self._header + hunk
+        menu = QMenu(self)
+        if self._ctx_staged:
+            menu.addAction("이 헝크 언스테이지",
+                           lambda: self.on_hunk_action("unstage", self._ctx_path, patch))
+        else:
+            menu.addAction("이 헝크 스테이지",
+                           lambda: self.on_hunk_action("stage", self._ctx_path, patch))
+            menu.addAction("이 헝크 되돌리기",
+                           lambda: self.on_hunk_action("discard", self._ctx_path, patch))
+        menu.exec(self.viewport().mapToGlobal(pos))
+
+
+class TextDialog(QDialog):
+    """Blame / 파일 히스토리처럼 읽기 전용 텍스트를 보여주는 간단한 창."""
+
+    def __init__(self, parent, title: str, text: str):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(900, 600)
+        view = QPlainTextEdit(self)
+        view.setReadOnly(True)
+        view.setLineWrapMode(QPlainTextEdit.NoWrap)
+        f = QFont("Consolas")
+        f.setStyleHint(QFont.Monospace)
+        f.setPointSize(10)
+        view.setFont(f)
+        view.setPlainText(text)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 4, 4, 4)
+        lay.addWidget(view)
 
 
 class GraphDelegate(QStyledItemDelegate):

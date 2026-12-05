@@ -290,6 +290,40 @@ class GitClient:
     def commit_diff(self, commit_hash: str) -> str:
         return self._run("show", "--stat", "--patch", "--format=fuller", commit_hash, check=False)
 
+    def apply_patch(self, patch_text: str, cached: bool = False, reverse: bool = False):
+        """단일 헝크 패치 적용(헝크 단위 스테이지/언스테이지/되돌리기).
+
+        text=True 서브프로세스는 Windows 에서 stdin 에 쓰는 '\\n'을 '\\r\\n'으로
+        바꿔버려 패치의 컨텍스트 라인이 깨진다. 그래서 바이트로 직접 넘긴다.
+        """
+        args = ["apply", "--whitespace=nowarn"]
+        if cached:
+            args.append("--cached")
+        if reverse:
+            args.append("-R")
+        args.append("-")
+        cmd = ["git", "-c", "core.quotepath=false", "-c", "color.ui=false", *args]
+        proc = subprocess.run(
+            cmd, cwd=self.workdir, input=patch_text.encode("utf-8"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            creationflags=_NO_WINDOW,
+        )
+        if proc.returncode != 0:
+            raise GitError(args, proc.returncode,
+                           proc.stdout.decode("utf-8", "replace"),
+                           proc.stderr.decode("utf-8", "replace"))
+
+    def reflog(self, limit: int = 300) -> str:
+        return self._run("reflog", "--date=iso", f"-n{limit}", check=False)
+
+    def blame(self, path: str) -> str:
+        return self._run("blame", "-w", "--date=short", "--", path, check=False)
+
+    def file_log(self, path: str, limit: int = 300) -> str:
+        fmt = "%h  %ad  %an : %s"
+        return self._run("log", "--follow", f"--pretty=format:{fmt}", "--date=short",
+                         f"-n{limit}", "--", path, check=False)
+
     # ------------------------------------------------------- staging / commit
     def stage(self, paths):
         if paths:

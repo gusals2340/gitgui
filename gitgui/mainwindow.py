@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog,
 
 from .gitclient import GitClient, GitError
 from .models import FileChangeModel, LogModel
-from .widgets import DiffView, GraphDelegate
+from .widgets import DiffView, GraphDelegate, TextDialog
 from .workers import run_async
 
 
@@ -108,7 +108,8 @@ class MainWindow(QMainWindow):
         ml.addLayout(commit_row)
         v.addWidget(mid)
 
-        self.wt_diff = DiffView()
+        self.wt_diff = DiffView(interactive=True)
+        self.wt_diff.on_hunk_action = self._hunk_action
         v.addWidget(self.wt_diff)
         v.setSizes([240, 170, 320])
         return v
@@ -150,6 +151,9 @@ class MainWindow(QMainWindow):
         view.doubleClicked.connect(self._file_double_clicked)
         view.selectionModel().selectionChanged.connect(
             lambda *_: self._show_wt_diff(view))
+        view.setContextMenuPolicy(Qt.CustomContextMenu)
+        view.customContextMenuRequested.connect(
+            lambda pos, v=view: self._file_menu(v, pos))
         return view
 
     @staticmethod
@@ -179,6 +183,9 @@ class MainWindow(QMainWindow):
         m_branch = self.menuBar().addMenu("브랜치")
         self._act(m_branch, "새 브랜치…", self.new_branch_here)
         self._act(m_branch, "스태시 저장…", self.stash_save)
+
+        m_view = self.menuBar().addMenu("보기")
+        self._act(m_view, "Reflog", self._show_reflog)
 
         tb = self.addToolBar("main")
         tb.setMovable(False)
@@ -321,12 +328,68 @@ class MainWindow(QMainWindow):
         fc = model.item_at(rows[0])
         if not fc:
             return
+        staged = view is self.staged_view
         try:
-            text = self.client.diff(fc.path, staged=(view is self.staged_view),
-                                    conflicted=fc.conflicted)
+            text = self.client.diff(fc.path, staged=staged, conflicted=fc.conflicted)
         except GitError as e:
             text = str(e)
-        self.wt_diff.show_text(text)
+        self.wt_diff.show_text(text, path=None if fc.conflicted else fc.path, staged=staged)
+
+    def _hunk_action(self, action: str, path: str, patch: str):
+        if not self.client:
+            return
+        if action == "discard" and QMessageBox.question(
+                self, "헝크 되돌리기",
+                f"'{path}'의 선택한 헝크 변경을 버립니다. 계속할까요?") != QMessageBox.Yes:
+            return
+        try:
+            if action == "stage":
+                self.client.apply_patch(patch, cached=True)
+            elif action == "unstage":
+                self.client.apply_patch(patch, cached=True, reverse=True)
+            elif action == "discard":
+                self.client.apply_patch(patch, reverse=True)
+        except GitError as e:
+            QMessageBox.critical(self, "헝크 적용 실패", str(e))
+        self.refresh()
+
+    def _file_menu(self, view, pos):
+        rows = self._selected_rows(view)
+        if not rows or not self.client:
+            return
+        fc = view.model().item_at(rows[0])
+        if not fc:
+            return
+        menu = QMenu(self)
+        menu.addAction("Blame", lambda: self._show_blame(fc.path))
+        menu.addAction("파일 히스토리", lambda: self._show_file_log(fc.path))
+        menu.exec(view.viewport().mapToGlobal(pos))
+
+    def _show_blame(self, path):
+        try:
+            text = self.client.blame(path)
+        except GitError as e:
+            QMessageBox.critical(self, "Blame 실패", str(e))
+            return
+        TextDialog(self, f"Blame — {path}", text or "(내용 없음, 추적되지 않는 파일일 수 있습니다)").exec()
+
+    def _show_reflog(self):
+        if not self.client:
+            return
+        try:
+            text = self.client.reflog()
+        except GitError as e:
+            QMessageBox.critical(self, "Reflog 실패", str(e))
+            return
+        TextDialog(self, "Reflog", text or "(이력 없음)").exec()
+
+    def _show_file_log(self, path):
+        try:
+            text = self.client.file_log(path)
+        except GitError as e:
+            QMessageBox.critical(self, "파일 히스토리 실패", str(e))
+            return
+        TextDialog(self, f"파일 히스토리 — {path}", text or "(이력 없음)").exec()
 
     def _amend_toggled(self, on):
         if on and self.client and not self.commit_msg.toPlainText().strip():
