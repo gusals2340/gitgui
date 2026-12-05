@@ -6,13 +6,15 @@ import os
 import time
 
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QPalette
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QIcon,
+                           QKeySequence, QPainter, QPalette, QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QFileDialog, QHBoxLayout, QInputDialog, QLabel,
                                QListWidget, QListWidgetItem, QMainWindow, QMenu,
                                QMessageBox, QPlainTextEdit, QPushButton,
-                               QSplitter, QStyleFactory, QTableView, QTabWidget,
-                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QSplitter, QStackedWidget, QStyleFactory,
+                               QTableView, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from .gitclient import Commit, GitClient, GitError
 from .models import FileChangeModel, LogModel
@@ -47,6 +49,7 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("gitgui", "GitGui")
         self.client: GitClient | None = None
         self._ref_filter: dict = {}   # ref.full -> 로그 그래프에 포함할지(체크박스 상태)
+        self._current_commit: str | None = None   # 우측 파일 패널이 보여주는 커밋 해시
 
         self._apply_theme(self.settings.value("theme", "light"))
         self._build_ui()
@@ -96,14 +99,21 @@ class MainWindow(QMainWindow):
         left_lay.addWidget(self.tree)
         splitter.addWidget(left)
 
-        # --- 우: 탭 ---
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_worktree_tab(), "작업 트리")
-        self.tabs.addTab(self._build_log_tab(), "로그")
-        splitter.addWidget(self.tabs)
+        # --- 중앙: 커밋 그래프(이것만 보고 작업한다) ---
+        splitter.addWidget(self._build_log_graph())
+
+        # --- 우: 선택한 행에 맞춰 자동으로 바뀌는 파일 패널 ---
+        self.right_stack = QStackedWidget()
+        self.worktree_page = self._build_worktree_tab()
+        self.commit_page = self._build_commit_page()
+        self.right_stack.addWidget(self.worktree_page)
+        self.right_stack.addWidget(self.commit_page)
+        splitter.addWidget(self.right_stack)
+
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([240, 940])
+        splitter.setStretchFactor(2, 0)
+        splitter.setSizes([220, 560, 420])
 
         # --- 상태바 ---
         self.status_label = QLabel("저장소 없음")
@@ -121,8 +131,8 @@ class MainWindow(QMainWindow):
         files = QSplitter(Qt.Horizontal)
         self.unstaged_model = FileChangeModel()
         self.staged_model = FileChangeModel()
-        self.unstaged_view = self._file_view(self.unstaged_model, "변경됨 (Unstaged)")
-        self.staged_view = self._file_view(self.staged_model, "스테이지됨 (Staged)")
+        self.unstaged_view = self._file_view(self.unstaged_model, self._show_wt_diff)
+        self.staged_view = self._file_view(self.staged_model, self._show_wt_diff)
         files.addWidget(self._titled(self.unstaged_view, "변경됨 (Unstaged)"))
         files.addWidget(self._titled(self.staged_view, "스테이지됨 (Staged)"))
         v.addWidget(files)
@@ -163,8 +173,7 @@ class MainWindow(QMainWindow):
         v.setSizes([240, 170, 320])
         return v
 
-    def _build_log_tab(self) -> QWidget:
-        v = QSplitter(Qt.Vertical)
+    def _build_log_graph(self) -> QWidget:
         self.log_model = LogModel()
         self.log_view = QTableView()
         self.log_view.setModel(self.log_model)
@@ -181,25 +190,32 @@ class MainWindow(QMainWindow):
         self.log_view.selectionModel().selectionChanged.connect(self._log_selection)
         self.log_view.setContextMenuPolicy(Qt.CustomContextMenu)
         self.log_view.customContextMenuRequested.connect(self._log_menu)
-        v.addWidget(self.log_view)
+        return self.log_view
 
+    def _build_commit_page(self) -> QWidget:
+        v = QSplitter(Qt.Vertical)
+        self.commit_files_model = FileChangeModel()
+        self.commit_files_view = self._file_view(
+            self.commit_files_model, self._show_commit_file_diff, interactive=False)
+        v.addWidget(self._titled(self.commit_files_view, "변경된 파일"))
         self.log_diff = DiffView()
         v.addWidget(self.log_diff)
-        v.setSizes([420, 320])
+        v.setSizes([160, 400])
         return v
 
-    def _file_view(self, model, _title) -> QTableView:
+    def _file_view(self, model, on_select, interactive=True) -> QTableView:
         view = QTableView()
         view.setModel(model)
         view.setSelectionBehavior(QAbstractItemView.SelectRows)
-        view.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        view.setSelectionMode(
+            QAbstractItemView.ExtendedSelection if interactive else QAbstractItemView.SingleSelection)
         view.verticalHeader().setVisible(False)
         view.setShowGrid(False)
         view.setColumnWidth(0, 70)
         view.horizontalHeader().setStretchLastSection(True)
-        view.doubleClicked.connect(self._file_double_clicked)
-        view.selectionModel().selectionChanged.connect(
-            lambda *_: self._show_wt_diff(view))
+        if interactive:
+            view.doubleClicked.connect(self._file_double_clicked)
+        view.selectionModel().selectionChanged.connect(lambda *_: on_select(view))
         view.setContextMenuPolicy(Qt.CustomContextMenu)
         view.customContextMenuRequested.connect(
             lambda pos, v=view: self._file_menu(v, pos))
@@ -305,13 +321,42 @@ class MainWindow(QMainWindow):
             name = os.path.basename(path.rstrip("\\/")) or path
             it = QListWidgetItem(name)
             it.setData(Qt.UserRole, path)
-            it.setToolTip(path)
+            color, tip = self._repo_status_dot(path)
+            it.setIcon(self._dot_icon(color))
+            it.setToolTip(f"{path}\n{tip}")
             if os.path.normcase(path) == os.path.normcase(current):
                 f = it.font()
                 f.setBold(True)
                 it.setFont(f)
                 it.setSelected(True)
             self.repo_list.addItem(it)
+
+    @staticmethod
+    def _dot_icon(color: str) -> QIcon:
+        pix = QPixmap(10, 10)
+        pix.fill(Qt.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setBrush(QColor(color))
+        p.setPen(QPen(QColor(color).darker(140), 1))
+        p.drawEllipse(0, 0, 9, 9)
+        p.end()
+        return QIcon(pix)
+
+    @staticmethod
+    def _repo_status_dot(path: str) -> tuple:
+        """최근 저장소 목록의 상태 표시: 닫힘(경로 없음)/변경 있음/동기화 필요/정상."""
+        if not os.path.isdir(path):
+            return "#9e9e9e", "경로를 찾을 수 없음 (닫힘)"
+        try:
+            st = GitClient(path).status()
+        except (GitError, OSError):
+            return "#9e9e9e", "git 저장소가 아님"
+        if st.unstaged or st.staged or st.conflicts:
+            return "#fb8c00", "커밋되지 않은 변경 있음"
+        if st.ahead or st.behind:
+            return "#1e88e5", f"동기화 필요 (↑{st.ahead} ↓{st.behind})"
+        return "#43a047", "정상 (최신, 변경 없음)"
 
     def _repo_list_clicked(self, item: QListWidgetItem):
         path = item.data(Qt.UserRole)
@@ -345,12 +390,21 @@ class MainWindow(QMainWindow):
             head_hash = commits[0].hash if commits else ""
             wt = Commit(hash="", short="", parents=[head_hash] if head_hash else [],
                        author_name="", when=int(time.time()),
-                       subject=f"작업 트리 ({len(changed)}개 변경)")
+                       subject=f"작업 트리 ({len(changed)}개 변경)", current=True)
             commits = [wt] + commits
+        else:
+            head = self.client.head_hash()
+            for c in commits:
+                if c.hash == head:
+                    c.current = True
+                    break
 
         self.log_model.set_commits(commits)
         self.log_view.setColumnWidth(0, max(560, self.log_model.graph_width * GraphDelegate.COL_W + 300))
         self._populate_tree(refs, stashes)
+        if commits:
+            self.log_view.selectRow(0)
+            self._log_selection()
 
         ab = []
         if st.ahead:
@@ -692,15 +746,35 @@ class MainWindow(QMainWindow):
         if not rows:
             return
         c = self.log_model.commit_at(rows[0])
-        if c and not c.hash:
-            # 가상 "작업 트리" 행 — 작업 트리 탭으로 이동해 실제 파일/diff 를 보여준다.
-            self.tabs.setCurrentIndex(0)
+        if not c:
             return
-        if c:
-            try:
-                self.log_diff.show_text(self.client.commit_diff(c.hash))
-            except GitError as e:
-                self.log_diff.show_text(str(e))
+        if not c.hash:
+            # 가상 "작업 트리" 행 — 우측 패널을 스테이징 화면으로 전환한다.
+            self._current_commit = None
+            self.right_stack.setCurrentWidget(self.worktree_page)
+            return
+        self._current_commit = c.hash
+        self.right_stack.setCurrentWidget(self.commit_page)
+        try:
+            files = self.client.commit_files(c.hash)
+            text = self.client.commit_diff(c.hash)
+        except GitError as e:
+            files, text = [], str(e)
+        self.commit_files_model.set_items(files)
+        self.log_diff.show_text(text)
+
+    def _show_commit_file_diff(self, view):
+        rows = self._selected_rows(view)
+        if not rows or not self._current_commit:
+            return
+        fc = view.model().item_at(rows[0])
+        if not fc:
+            return
+        try:
+            text = self.client.commit_file_diff(self._current_commit, fc.path)
+        except GitError as e:
+            text = str(e)
+        self.log_diff.show_text(text)
 
     def _log_menu(self, pos):
         rows = self._selected_rows(self.log_view)

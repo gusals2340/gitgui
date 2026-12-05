@@ -157,13 +157,19 @@ class GraphDelegate(QStyledItemDelegate):
             return
 
         painter.save()
+        is_current = getattr(commit, "current", False)
         if option.state & QStyle.StateFlag.State_Selected:
             painter.fillRect(option.rect, option.palette.highlight())
             text_color = option.palette.highlightedText().color()
         else:
+            if is_current:
+                painter.fillRect(option.rect, QColor(67, 160, 71, 40))
             text_color = option.palette.text().color()
 
         r = option.rect
+        if is_current:
+            painter.setPen(QPen(QColor("#2e7d32"), 3))
+            painter.drawLine(r.left() + 1, r.top(), r.left() + 1, r.bottom())
         painter.setRenderHint(QPainter.Antialiasing, True)
         cx0 = r.left() + 6
         midy = r.center().y() + 1
@@ -203,6 +209,19 @@ class GraphDelegate(QStyledItemDelegate):
         x = cx0 + self._graph_px()
         painter.setRenderHint(QPainter.Antialiasing, False)
         fm = option.fontMetrics
+        if is_current:
+            label = "현재 위치"
+            w = fm.horizontalAdvance(label) + 10
+            painter.setBrush(QColor("#a5d6a7"))
+            painter.setPen(QPen(QColor("#2e7d32")))
+            painter.drawRoundedRect(x, r.top() + 3, w, r.height() - 6, 3, 3)
+            bold = QFont(option.font)
+            bold.setBold(True)
+            painter.setFont(bold)
+            painter.setPen(QPen(QColor("#1b5e20")))
+            painter.drawText(x + 5, midy + fm.ascent() // 2 - 1, label)
+            painter.setFont(option.font)
+            x += w + 4
         for name, kind in _parse_refs(commit.refs):
             bg = {"head": "#ffd54f", "local": "#c8e6c9",
                   "remote": "#bbdefb", "tag": "#e1bee7"}.get(kind, "#eceff1")

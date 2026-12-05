@@ -70,6 +70,7 @@ class Commit:
     lane: int = 0
     lanes_in: list = field(default_factory=list)   # 이 행을 지나가는 (lane, child_lane) 연결
     lanes_out: list = field(default_factory=list)
+    current: bool = False   # 이 커밋이 "현재 위치"(HEAD / 작업 트리)인지
 
 
 @dataclass
@@ -290,6 +291,27 @@ class GitClient:
 
     def commit_diff(self, commit_hash: str) -> str:
         return self._run("show", "--stat", "--patch", "--format=fuller", commit_hash, check=False)
+
+    def head_hash(self) -> str:
+        return self._run("rev-parse", "HEAD", check=False).strip()
+
+    def commit_files(self, commit_hash: str) -> list:
+        """커밋에서 변경된 파일 목록(우측 파일 패널용). FileChange 를 재사용한다."""
+        out = self._run("show", "--name-status", "--format=", commit_hash, check=False)
+        files = []
+        for line in out.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split("\t")
+            code = parts[0][0]
+            orig = parts[1] if code in ("R", "C") and len(parts) > 2 else None
+            path = parts[-1]
+            files.append(FileChange(path, code, code, orig))
+        return files
+
+    def commit_file_diff(self, commit_hash: str, path: str) -> str:
+        return self._run("show", "--format=", commit_hash, "--", path, check=False)
 
     def apply_patch(self, patch_text: str, cached: bool = False, reverse: bool = False):
         """단일 헝크 패치 적용(헝크 단위 스테이지/언스테이지/되돌리기).
