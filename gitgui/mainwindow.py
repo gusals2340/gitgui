@@ -81,8 +81,14 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self):
+        # 위: 저장소/브랜치/그래프/커밋 패널(가로 3분할). 아래: diff 패널 하나를
+        # 전체 폭으로 고정 — 작업트리든 과거 커밋이든 파일을 고르면 같은 자리에서
+        # diff 를 보여준다(참고로 보여준 다른 Git 클라이언트의 레이아웃과 동일).
+        self.top_bottom_splitter = QSplitter(Qt.Vertical)
+        self.top_bottom_splitter.setChildrenCollapsible(False)
+        self.setCentralWidget(self.top_bottom_splitter)
+
         self.main_splitter = QSplitter(Qt.Horizontal)
-        self.setCentralWidget(self.main_splitter)
 
         # --- 좌: "저장소" 패널과 "브랜치" 패널을 세로로 분리(각자 크기 조절 가능) ---
         self.left_splitter = QSplitter(Qt.Vertical)
@@ -118,6 +124,15 @@ class MainWindow(QMainWindow):
         self.main_splitter.setStretchFactor(1, 1)
         self.main_splitter.setStretchFactor(2, 0)
         self.main_splitter.setSizes([220, 560, 420])
+        self.top_bottom_splitter.addWidget(self.main_splitter)
+
+        # --- 아래: 전체 폭 diff 패널(작업트리/커밋 공용, 하나만 있으면 됨) ---
+        self.diff_panel = DiffPanel(interactive=True)
+        self.diff_panel.on_hunk_action = self._hunk_action
+        self.top_bottom_splitter.addWidget(self.diff_panel)
+        self.top_bottom_splitter.setStretchFactor(0, 1)
+        self.top_bottom_splitter.setStretchFactor(1, 0)
+        self.top_bottom_splitter.setSizes([480, 280])
 
         # --- 상태바 ---
         self.status_label = QLabel("저장소 없음")
@@ -184,10 +199,7 @@ class MainWindow(QMainWindow):
         ml.addLayout(commit_row)
         v.addWidget(mid)
 
-        self.wt_diff = DiffPanel(interactive=True)
-        self.wt_diff.on_hunk_action = self._hunk_action
-        v.addWidget(self.wt_diff)
-        v.setSizes([240, 170, 320])
+        v.setSizes([240, 170])
         return v
 
     def _build_log_graph(self) -> QWidget:
@@ -249,9 +261,7 @@ class MainWindow(QMainWindow):
         self.commit_files_view = self._file_view(
             self.commit_files_model, self._show_commit_file_diff, interactive=False)
         v.addWidget(self._titled(self.commit_files_view, "변경된 파일"))
-        self.log_diff = DiffPanel()
-        v.addWidget(self.log_diff)
-        v.setSizes([90, 160, 400])
+        v.setSizes([90, 160])
         return v
 
     def _file_view(self, model, on_select, interactive=True) -> QTableView:
@@ -654,7 +664,7 @@ class MainWindow(QMainWindow):
             text = self.client.diff(fc.path, staged=staged, conflicted=fc.conflicted)
         except GitError as e:
             text = str(e)
-        self.wt_diff.show_text(text, path=None if fc.conflicted else fc.path, staged=staged)
+        self.diff_panel.show_text(text, path=None if fc.conflicted else fc.path, staged=staged)
 
     def _hunk_action(self, action: str, path: str, patch: str):
         if not self.client:
@@ -927,7 +937,7 @@ class MainWindow(QMainWindow):
         except GitError as e:
             files, text = [], str(e)
         self.commit_files_model.set_items(files)
-        self.log_diff.show_text(text)
+        self.diff_panel.show_text(text)
 
     def _render_commit_detail(self, c: Commit):
         """우측 상세 패널: 아바타 + 해시·작성자·날짜 + 부모/자식 커밋 링크."""
@@ -990,7 +1000,7 @@ class MainWindow(QMainWindow):
             text = self.client.commit_file_diff(self._current_commit, fc.path)
         except GitError as e:
             text = str(e)
-        self.log_diff.show_text(text)
+        self.diff_panel.show_text(text)
 
     def _log_menu(self, pos):
         rows = self._selected_rows(self.log_view)
@@ -1063,6 +1073,7 @@ class MainWindow(QMainWindow):
         껐다 켜도 그대로 고정되게 한다. QSplitter/QHeaderView 모두
         saveState()/restoreState() 로 직렬화되므로 한 딕셔너리로 같이 다룬다."""
         return {
+            "top_bottom_splitter": self.top_bottom_splitter,
             "main_splitter": self.main_splitter,
             "left_splitter": self.left_splitter,
             "worktree_splitter": self.worktree_splitter,
