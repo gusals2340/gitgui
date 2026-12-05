@@ -2,6 +2,7 @@
 """재사용 위젯: 단일 diff 뷰어 + 커밋 그래프 컬럼 델리게이트."""
 from __future__ import annotations
 
+import difflib
 import re
 
 from PySide6.QtCore import QRect, QSize, Qt
@@ -359,7 +360,13 @@ class SideBySideDiffView(QWidget):
         i = 0
         while block.isValid():
             fmt = fmts[i] if i < len(fmts) else None
-            if fmt is not None:
+            if isinstance(fmt, list):
+                # 글자 단위 구간 목록 — 수정된 줄에서 실제로 달라진 부분만 진하게.
+                for start, end, f in fmt:
+                    cur.setPosition(block.position() + start)
+                    cur.setPosition(block.position() + end, QTextCursor.KeepAnchor)
+                    cur.setCharFormat(f)
+            elif fmt is not None:
                 cur.setPosition(block.position())
                 cur.setPosition(block.position() + block.length() - 1, QTextCursor.KeepAnchor)
                 cur.setCharFormat(fmt)
@@ -370,8 +377,24 @@ class SideBySideDiffView(QWidget):
     def _split(text):
         fmt_add = DiffView._mk("#e6ffed", "#22863a")
         fmt_del = DiffView._mk("#ffeef0", "#b31d28")
+        fmt_add_strong = DiffView._mk("#8ae69a", "#0b4a1e")   # 수정된 줄에서 실제로 바뀐 글자
+        fmt_del_strong = DiffView._mk("#ffb3bd", "#6e0a16")
         fmt_hunk = DiffView._mk("#f1f8ff", "#005cc5")
         fmt_meta = DiffView._mk(None, "#6a737d")
+
+        def char_spans(old: str, new: str, is_left: bool) -> list:
+            """같은 줄이 양쪽에 다 있을 때(수정된 줄) 어느 글자가 바뀌었는지
+            찾아 그 구간만 진한 색으로, 그대로인 구간은 옅은 색으로 돌려준다
+            (줄 전체가 아니라 '여기가 바뀌었다'를 한눈에 보여주기 위함)."""
+            base, strong = (fmt_del, fmt_del_strong) if is_left else (fmt_add, fmt_add_strong)
+            sm = difflib.SequenceMatcher(None, old, new)
+            spans = []
+            for tag, i1, i2, j1, j2 in sm.get_opcodes():
+                start, end = (i1, i2) if is_left else (j1, j2)
+                if end <= start:
+                    continue
+                spans.append((start, end, base if tag == "equal" else strong))
+            return spans
 
         left, right, lfmt, rfmt = [], [], [], []
         dels, adds = [], []
@@ -382,9 +405,13 @@ class SideBySideDiffView(QWidget):
                 d = dels[i] if i < len(dels) else ""
                 a = adds[i] if i < len(adds) else ""
                 left.append(d)
-                lfmt.append(fmt_del if d else None)
                 right.append(a)
-                rfmt.append(fmt_add if a else None)
+                if d and a:
+                    lfmt.append(char_spans(d, a, is_left=True))
+                    rfmt.append(char_spans(d, a, is_left=False))
+                else:
+                    lfmt.append(fmt_del if d else None)
+                    rfmt.append(fmt_add if a else None)
             dels.clear()
             adds.clear()
 
