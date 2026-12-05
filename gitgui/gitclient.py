@@ -301,6 +301,22 @@ class GitClient:
             return "".join(f"+{ln}\n" for ln in body.splitlines())
         return self._run("diff", "--", path, check=False)
 
+    def conflict_versions(self, path: str) -> dict:
+        """충돌 파일의 base(:1)/ours(:2)/theirs(:3) 버전. 추가/삭제 충돌이라 해당 스테이지가
+        없으면 빈 문자열(3-way 충돌 해결 에디터용)."""
+        out = {}
+        for key, stage in (("base", "1"), ("ours", "2"), ("theirs", "3")):
+            ok, text = self.run_raw(["show", f":{stage}:{path}"])
+            out[key] = text if ok else ""
+        return out
+
+    def resolve_conflict(self, path: str, content: str):
+        """해결한 내용을 파일에 쓰고 스테이지한다."""
+        full = os.path.join(self.workdir, path)
+        with open(full, "w", encoding="utf-8", newline="") as f:
+            f.write(content)
+        self.stage([path])
+
     def commit_diff(self, commit_hash: str) -> str:
         return self._run("show", "--stat", "--patch", "--format=fuller", commit_hash, check=False)
 

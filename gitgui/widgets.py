@@ -7,8 +7,9 @@ from PySide6.QtGui import (QColor, QFont, QPainter, QPen, QTextCharFormat,
                            QTextCursor)
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox,
                                QHBoxLayout, QLabel, QMenu, QPlainTextEdit,
-                               QPushButton, QStyle, QStyledItemDelegate,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout)
+                               QPushButton, QSplitter, QStyle,
+                               QStyledItemDelegate, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
 
 # 레인 색상(8색 순환)
 LANE_COLORS = [
@@ -214,6 +215,69 @@ class InteractiveRebaseDialog(QDialog):
                 continue
             lines.append(f"{code[action]} {c.short} {c.subject}")
         return "\n".join(lines) + ("\n" if lines else "")
+
+
+class ConflictResolveDialog(QDialog):
+    """충돌 파일의 base/ours/theirs 를 나란히 보여주고, 고친 내용을 저장+스테이지한다."""
+
+    def __init__(self, parent, path: str, base_text: str, ours_text: str,
+                theirs_text: str, merged_text: str):
+        super().__init__(parent)
+        self.setWindowTitle(f"충돌 해결 — {path}")
+        self.resize(1000, 650)
+
+        lay = QVBoxLayout(self)
+        top = QSplitter(Qt.Horizontal)
+        top.addWidget(self._readonly_pane("BASE(공통 조상)", base_text))
+        top.addWidget(self._readonly_pane("OURS(내 쪽)", ours_text))
+        top.addWidget(self._readonly_pane("THEIRS(상대 쪽)", theirs_text))
+        lay.addWidget(top, 3)
+
+        lay.addWidget(QLabel("<b>결과(직접 편집 후 저장)</b>"))
+        self.editor = QPlainTextEdit()
+        self.editor.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.editor.setFont(self._mono_font())
+        self.editor.setPlainText(merged_text)
+        lay.addWidget(self.editor, 2)
+
+        btn_row = QHBoxLayout()
+        use_ours = QPushButton("우리 것 전체 사용")
+        use_ours.clicked.connect(lambda: self.editor.setPlainText(ours_text))
+        use_theirs = QPushButton("상대 것 전체 사용")
+        use_theirs.clicked.connect(lambda: self.editor.setPlainText(theirs_text))
+        btn_row.addWidget(use_ours)
+        btn_row.addWidget(use_theirs)
+        btn_row.addStretch(1)
+        lay.addLayout(btn_row)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    @staticmethod
+    def _mono_font() -> QFont:
+        f = QFont("Consolas")
+        f.setStyleHint(QFont.Monospace)
+        f.setPointSize(10)
+        return f
+
+    @classmethod
+    def _readonly_pane(cls, title: str, text: str) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.addWidget(QLabel(f"<b>{title}</b>"))
+        view = QPlainTextEdit()
+        view.setReadOnly(True)
+        view.setLineWrapMode(QPlainTextEdit.NoWrap)
+        view.setFont(cls._mono_font())
+        view.setPlainText(text or "(없음 — 추가/삭제된 쪽)")
+        lay.addWidget(view)
+        return w
+
+    def resolved_text(self) -> str:
+        return self.editor.toPlainText()
 
 
 class GraphDelegate(QStyledItemDelegate):

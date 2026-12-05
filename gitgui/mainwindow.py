@@ -18,7 +18,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
 
 from .gitclient import Commit, GitClient, GitError
 from .models import FileChangeModel, LogModel
-from .widgets import DiffView, GraphDelegate, InteractiveRebaseDialog, TextDialog
+from .widgets import (ConflictResolveDialog, DiffView, GraphDelegate,
+                      InteractiveRebaseDialog, TextDialog)
 from .workers import run_async
 
 
@@ -542,10 +543,30 @@ class MainWindow(QMainWindow):
 
     def _file_double_clicked(self, index):
         view = self.sender()
+        fc = view.model().item_at(index.row())
+        if fc and fc.conflicted:
+            self._resolve_conflict(fc.path)
+            return
         if view is self.unstaged_view:
             self.stage_selected()
         else:
             self.unstage_selected()
+
+    def _resolve_conflict(self, path):
+        versions = self.client.conflict_versions(path)
+        full = os.path.join(self.client.workdir, path)
+        try:
+            with open(full, "r", encoding="utf-8", errors="replace") as f:
+                merged = f.read()
+        except OSError as e:
+            QMessageBox.critical(self, "오류", str(e))
+            return
+        dlg = ConflictResolveDialog(self, path, versions["base"], versions["ours"],
+                                    versions["theirs"], merged)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.client.resolve_conflict(path, dlg.resolved_text())
+        self.refresh()
 
     def _show_wt_diff(self, view):
         rows = self._selected_rows(view)
@@ -588,6 +609,9 @@ class MainWindow(QMainWindow):
         if not fc:
             return
         menu = QMenu(self)
+        if fc.conflicted:
+            menu.addAction("충돌 해결…", lambda: self._resolve_conflict(fc.path))
+            menu.addSeparator()
         menu.addAction("Blame", lambda: self._show_blame(fc.path))
         menu.addAction("파일 히스토리", lambda: self._show_file_log(fc.path))
         menu.exec(view.viewport().mapToGlobal(pos))
