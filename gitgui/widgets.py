@@ -5,7 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QPainter, QPen, QTextCharFormat,
                            QTextCursor)
-from PySide6.QtWidgets import (QDialog, QMenu, QPlainTextEdit,
+from PySide6.QtWidgets import (QDialog, QMenu, QPlainTextEdit, QStyle,
                                QStyledItemDelegate, QVBoxLayout)
 
 # 레인 색상(8색 순환)
@@ -157,7 +157,7 @@ class GraphDelegate(QStyledItemDelegate):
             return
 
         painter.save()
-        if option.state & 0x00000020:  # QStyle.State_Selected
+        if option.state & QStyle.StateFlag.State_Selected:
             painter.fillRect(option.rect, option.palette.highlight())
             text_color = option.palette.highlightedText().color()
         else:

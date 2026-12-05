@@ -5,17 +5,37 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog,
-                               QHBoxLayout, QInputDialog, QLabel, QMainWindow,
-                               QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-                               QSplitter, QTableView, QTabWidget, QTreeWidget,
-                               QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QPalette
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
+                               QFileDialog, QHBoxLayout, QInputDialog, QLabel,
+                               QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
+                               QPushButton, QSplitter, QStyleFactory, QTableView,
+                               QTabWidget, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from .gitclient import GitClient, GitError
 from .models import FileChangeModel, LogModel
 from .widgets import DiffView, GraphDelegate, TextDialog
 from .workers import run_async
+
+
+def _dark_palette() -> QPalette:
+    p = QPalette()
+    p.setColor(QPalette.ColorRole.Window, QColor(45, 45, 45))
+    p.setColor(QPalette.ColorRole.WindowText, QColor(220, 220, 220))
+    p.setColor(QPalette.ColorRole.Base, QColor(30, 30, 30))
+    p.setColor(QPalette.ColorRole.AlternateBase, QColor(45, 45, 45))
+    p.setColor(QPalette.ColorRole.ToolTipBase, QColor(220, 220, 220))
+    p.setColor(QPalette.ColorRole.ToolTipText, QColor(220, 220, 220))
+    p.setColor(QPalette.ColorRole.Text, QColor(220, 220, 220))
+    p.setColor(QPalette.ColorRole.Button, QColor(53, 53, 53))
+    p.setColor(QPalette.ColorRole.ButtonText, QColor(220, 220, 220))
+    p.setColor(QPalette.ColorRole.BrightText, QColor(255, 80, 80))
+    p.setColor(QPalette.ColorRole.Highlight, QColor(42, 130, 218))
+    p.setColor(QPalette.ColorRole.HighlightedText, QColor(0, 0, 0))
+    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, QColor(120, 120, 120))
+    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor(120, 120, 120))
+    return p
 
 
 class MainWindow(QMainWindow):
@@ -26,6 +46,7 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("gitgui", "GitGui")
         self.client: GitClient | None = None
 
+        self._apply_theme(self.settings.value("theme", "light"))
         self._build_ui()
         self._build_actions()
         self._restore_geometry()
@@ -33,19 +54,37 @@ class MainWindow(QMainWindow):
         target = start_path or self.settings.value("last_repo", "") or os.getcwd()
         self.open_repo(target, silent=True)
 
+    # ---------------------------------------------------------------- theme
+    def _apply_theme(self, name: str):
+        app = QApplication.instance()
+        app.setStyle(QStyleFactory.create("Fusion"))
+        app.setPalette(_dark_palette() if name == "dark" else app.style().standardPalette())
+        self._theme = name
+        self.settings.setValue("theme", name)
+
     # ------------------------------------------------------------------ UI
     def _build_ui(self):
         splitter = QSplitter(Qt.Horizontal)
         self.setCentralWidget(splitter)
 
-        # --- 좌: 저장소 트리 ---
+        # --- 좌: 저장소 이름(맨 위) + 저장소 트리 ---
+        left = QWidget()
+        left_lay = QVBoxLayout(left)
+        left_lay.setContentsMargins(4, 4, 4, 4)
+        left_lay.setSpacing(2)
+
+        self.repo_label = QLabel("저장소 없음")
+        self.repo_label.setStyleSheet("font-weight:bold; padding:2px 0;")
+        left_lay.addWidget(self.repo_label)
+
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
         self.tree.setMinimumWidth(220)
         self.tree.itemDoubleClicked.connect(self._tree_double_clicked)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
-        splitter.addWidget(self.tree)
+        left_lay.addWidget(self.tree)
+        splitter.addWidget(left)
 
         # --- 우: 탭 ---
         self.tabs = QTabWidget()
@@ -186,6 +225,15 @@ class MainWindow(QMainWindow):
 
         m_view = self.menuBar().addMenu("보기")
         self._act(m_view, "Reflog", self._show_reflog)
+        m_view.addSeparator()
+        theme_group = QActionGroup(self)
+        theme_group.setExclusive(True)
+        for label, key in [("라이트 테마", "light"), ("다크 테마", "dark")]:
+            act = QAction(label, self, checkable=True)
+            act.setChecked(key == self._theme)
+            act.triggered.connect(lambda checked, k=key: self._apply_theme(k))
+            theme_group.addAction(act)
+            m_view.addAction(act)
 
         tb = self.addToolBar("main")
         tb.setMovable(False)
@@ -226,6 +274,8 @@ class MainWindow(QMainWindow):
         self.client = GitClient(top)
         self.settings.setValue("last_repo", top)
         self.setWindowTitle(f"GitGui — {top}")
+        self.repo_label.setText(os.path.basename(top) or top)
+        self.repo_label.setToolTip(top)
         self.refresh()
 
     # ------------------------------------------------------------- refresh
