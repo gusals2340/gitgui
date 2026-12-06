@@ -10,8 +10,9 @@ from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPen, QPixmap,
                            QPolygonF, QTextCharFormat, QTextCursor)
 from PySide6.QtWidgets import (QComboBox, QDialog,
                                QDialogButtonBox, QHBoxLayout, QInputDialog,
-                               QLabel, QMenu, QMessageBox, QPlainTextEdit,
-                               QProgressBar, QPushButton, QSplitter,
+                               QLabel, QLineEdit, QMenu, QMessageBox,
+                               QPlainTextEdit, QProgressBar, QPushButton,
+                               QRadioButton, QSplitter,
                                QStyle, QStyledItemDelegate,
                                QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
@@ -549,6 +550,68 @@ class DiffPanel(QWidget):
         has_hunks = bool(self.view._hunks)
         self._prev_hunk_btn.setEnabled(has_hunks)
         self._next_hunk_btn.setEnabled(has_hunks)
+
+
+class CheckoutDialog(QDialog):
+    """그래프 행 더블클릭/우클릭 "체크아웃…" 창.
+
+    그 커밋에 있는 기존 브랜치로 이동하거나, 이름을 받아 그 커밋에서 새
+    브랜치를 만들어 이동한다(분리된 HEAD 로 가는 선택지는 두지 않는다).
+    branches: [(이름, "local"|"remote", 현재 브랜치 여부), ...]
+    result(): ("branch", 이름, 종류) 또는 ("new", 새 브랜치 이름)
+    """
+
+    def __init__(self, parent, short_hash: str, subject: str, branches: list):
+        super().__init__(parent)
+        self.setWindowTitle("체크아웃")
+        self.setMinimumWidth(380)
+        self._branches = branches
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(f"커밋 {short_hash}  {subject}"))
+
+        self.existing_rb = QRadioButton("기존 브랜치로 이동")
+        self.branch_combo = QComboBox()
+        for name, kind, current in branches:
+            label = f"{name} ({'로컬' if kind == 'local' else '원격'})"
+            self.branch_combo.addItem(label + (" — 현재" if current else ""))
+        lay.addWidget(self.existing_rb)
+        lay.addWidget(self.branch_combo)
+
+        self.new_rb = QRadioButton("새 브랜치 만들어서 이동")
+        self.name_edit = QLineEdit()
+        self.name_edit.setPlaceholderText("새 브랜치 이름")
+        lay.addWidget(self.new_rb)
+        lay.addWidget(self.name_edit)
+
+        self._buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self._buttons.accepted.connect(self.accept)
+        self._buttons.rejected.connect(self.reject)
+        lay.addWidget(self._buttons)
+
+        if branches:
+            self.existing_rb.setChecked(True)
+        else:
+            self.existing_rb.setEnabled(False)
+            self.branch_combo.setEnabled(False)
+            self.new_rb.setChecked(True)
+        # 이름 칸을 누르거나 입력하면 "새 브랜치" 쪽으로 자동 전환
+        self.name_edit.textEdited.connect(lambda _t: self.new_rb.setChecked(True))
+        self.branch_combo.activated.connect(lambda _i: self.existing_rb.setChecked(True))
+        self.existing_rb.toggled.connect(self._update_ok)
+        self.name_edit.textChanged.connect(self._update_ok)
+        self._update_ok()
+        if not branches:
+            self.name_edit.setFocus()
+
+    def _update_ok(self, *_):
+        ok = self.existing_rb.isChecked() or bool(self.name_edit.text().strip())
+        self._buttons.button(QDialogButtonBox.Ok).setEnabled(ok)
+
+    def result_choice(self):
+        if self.existing_rb.isChecked() and self._branches:
+            name, kind, _current = self._branches[self.branch_combo.currentIndex()]
+            return ("branch", name, kind)
+        return ("new", self.name_edit.text().strip())
 
 
 class TextDialog(QDialog):

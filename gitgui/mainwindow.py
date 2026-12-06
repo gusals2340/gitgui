@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
 
 from .gitclient import Commit, GitClient, GitError
 from .models import FileChangeModel, LogModel
-from .widgets import (ConflictResolveDialog, DiffPanel, GitignoreDialog,
+from .widgets import (CheckoutDialog, ConflictResolveDialog, DiffPanel, GitignoreDialog,
                       GraphDelegate, InteractiveRebaseDialog, ProgressDialog,
                       RemoteManagerDialog, TextDialog, _parse_refs, avatar_pixmap)
 from .workers import run_async
@@ -875,52 +875,40 @@ class MainWindow(QMainWindow):
             else:
                 self._do(lambda: self.client.checkout_new(local, name))
 
-    def _checkout_commit(self, rev: str):
-        """커밋 체크아웃 공용 핸들러(그래프 행 더블클릭/우클릭). 브랜치가 아닌
-        분리된 HEAD 가 되므로 한 번 확인한다."""
-        if QMessageBox.question(
-                self, "커밋 체크아웃",
-                f"{rev[:9]} 커밋으로 체크아웃합니다.\n"
-                "브랜치가 아닌 분리된 HEAD(detached) 상태가 됩니다. 계속할까요?") != QMessageBox.Yes:
-            return
-        self._do(lambda: self.client.checkout(rev))
-
     def _log_double_clicked(self, index):
-        """그래프 행 더블클릭: 그 행에 브랜치 배지가 있으면 그 브랜치로,
-        없으면 그 커밋으로(분리된 HEAD) 체크아웃한다."""
+        c = self.log_model.commit_at(index.row())
+        if c and c.hash:   # 맨 위 "작업 트리" 가상 행은 제외
+            self._checkout_at(c)
+
+    def _checkout_at(self, c: Commit):
+        """커밋 체크아웃 공용 핸들러(그래프 행 더블클릭, 커밋 우클릭 "체크아웃…").
+        현재 위치든 아니든 창을 띄워 그 커밋의 기존 브랜치로 이동할지, 이름을
+        받아 그 커밋에서 새 브랜치를 만들어 이동할지 고르게 한다
+        (분리된 HEAD 로는 보내지 않는다)."""
         if not self.client:
             return
-        c = self.log_model.commit_at(index.row())
-        if not c or not c.hash:
-            return   # 맨 위 "작업 트리" 가상 행
         refs = _parse_refs(c.refs)
-        is_current = any(kind == "head" for _, kind in refs)
         here = {name for name, kind in refs if kind in ("head", "local")}
-        choices = [(name, "local") for name, kind in refs if kind == "local"]
+        branches = []
         for name, kind in refs:
-            # origin/HEAD 는 브랜치가 아니고, 같은 이름 로컬 브랜치가 이 행에 있으면 그걸로 충분
-            if kind == "remote" and not name.endswith("/HEAD") \
+            if kind == "head" and name != "HEAD":
+                branches.append((name, "local", True))
+            elif kind == "local":
+                branches.append((name, "local", False))
+            elif kind == "remote" and not name.endswith("/HEAD") \
                     and name.split("/", 1)[-1] not in here:
-                choices.append((name, "remote"))
-        if not choices:
-            if is_current:
-                self.statusBar().showMessage("이미 지금 체크아웃된 위치입니다", 3000)
-            else:
-                self._checkout_commit(c.hash)
+                # 같은 이름 로컬 브랜치가 이 행에 있으면 그걸로 충분하므로 원격은 생략
+                branches.append((name, "remote", False))
+        dlg = CheckoutDialog(self, c.short, c.subject, branches)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        if len(choices) == 1:
-            self._checkout_branch(*choices[0])
-            return
-        detached = "이 커밋으로 체크아웃(분리된 HEAD)"
-        labels = [f"{n} ({'로컬' if k == 'local' else '원격'})" for n, k in choices] + [detached]
-        picked, ok = QInputDialog.getItem(self, "체크아웃", "어느 브랜치로 체크아웃할까요?",
-                                          labels, 0, False)
-        if not ok:
-            return
-        if picked == detached:
-            self._checkout_commit(c.hash)
+        choice = dlg.result_choice()
+        if choice[0] == "new":
+            self._do(lambda: self.client.checkout_new(choice[1], c.hash))
+        elif any(n == choice[1] and cur for n, _k, cur in branches):
+            self.statusBar().showMessage(f"이미 '{choice[1]}' 브랜치에 있습니다", 3000)
         else:
-            self._checkout_branch(*choices[labels.index(picked)])
+            self._checkout_branch(choice[1], choice[2])
 
     def _tree_menu(self, pos):
         item = self.tree.itemAt(pos)
@@ -1072,7 +1060,7 @@ class MainWindow(QMainWindow):
         if not c or not c.hash:
             return
         menu = QMenu(self)
-        menu.addAction("이 커밋으로 체크아웃(detached)", lambda: self._checkout_commit(c.hash))
+        menu.addAction("체크아웃…", lambda: self._checkout_at(c))
         menu.addAction("여기에 새 브랜치…", lambda: self._branch_at(c.hash))
         menu.addAction("여기에 태그…", lambda: self._tag_at(c.hash))
         menu.addSeparator()
