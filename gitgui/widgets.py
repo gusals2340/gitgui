@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import difflib
+import html
 import re
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPen, QPixmap,
-                           QPolygonF, QTextCharFormat, QTextCursor)
+                           QPolygonF, QTextBlockFormat, QTextCharFormat, QTextCursor)
 from PySide6.QtWidgets import (QComboBox, QDialog,
                                QDialogButtonBox, QHBoxLayout, QInputDialog,
                                QLabel, QLineEdit, QMenu, QMessageBox,
@@ -212,13 +213,14 @@ class _DiffPane(QPlainTextEdit):
         bottom = int(self.blockBoundingGeometry(end).translated(self.contentOffset()).bottom())
         if bottom < 0 or top > self.viewport().height():
             return   # 강조한 헝크가 지금 화면 밖이면 그릴 필요 없음
-        pen_w = 4
+        pen_w = 3
         rect = QRect(pen_w // 2, top + pen_w // 2,
                     self.viewport().width() - pen_w, max(1, bottom - top - pen_w))
         painter = QPainter(self.viewport())
         painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setBrush(QColor(255, 82, 0, 35))      # 은은한 채움으로 눈에 더 띄게
-        painter.setPen(QPen(QColor("#e65100"), pen_w))  # 두껍고 진한 주황 테두리
+        # 안을 채우면 글자가 가려 읽기 어렵다는 피드백 — 테두리만 그린다.
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor("#e65100"), pen_w))
         painter.drawRoundedRect(rect, 5, 5)
 
 
@@ -251,20 +253,31 @@ class _DiffConnector(QWidget):
         # 전역 좌표를 거쳐 이쪽 좌표로 옮긴다.
         return self.mapFromGlobal(pane.viewport().mapToGlobal(QPoint(0, y))).y()
 
+    # 묶음 종류별 색(채움, 선) — 삭제만=빨강, 추가만=초록, 교체=주황
+    _COLORS = {
+        "del": (QColor(215, 58, 73, 70), QColor("#cb2431")),
+        "add": (QColor(40, 167, 69, 70), QColor("#22863a")),
+        "mod": (QColor(255, 152, 0, 70), QColor("#e65100")),
+    }
+
     def paintEvent(self, event):
         if not self._groups:
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setBrush(QColor(255, 152, 0, 45))
-        painter.setPen(QPen(QColor("#e65100"), 1))
         w = self.width()
         h = self.height()
         for start, ndels, nadds in self._groups:
+            # 한쪽이 0줄이면(순수 삭제/추가) 그쪽은 묶음 위치의 한 점으로 모아
+            # 쐐기 모양이 되게 한다 — "여기 있던 줄이 없어졌다/새로 생겼다".
             lt = self._row_y(self._left, start, bottom=False)
-            lb = self._row_y(self._left, start + ndels - 1, bottom=True)
+            lb = self._row_y(self._left, start + ndels - 1, bottom=True) if ndels else lt
             rt = self._row_y(self._right, start, bottom=False)
-            rb = self._row_y(self._right, start + nadds - 1, bottom=True)
+            rb = self._row_y(self._right, start + nadds - 1, bottom=True) if nadds else rt
+            kind = "mod" if ndels and nadds else ("del" if ndels else "add")
+            fill, line = self._COLORS[kind]
+            painter.setBrush(fill)
+            painter.setPen(QPen(line, 1))
             if max(lt, lb, rt, rb) < 0 or min(lt, lb, rt, rb) > h:
                 continue   # 화면 밖이면 그리지 않음
             poly = QPolygonF([
@@ -328,6 +341,12 @@ class SideBySideDiffView(QWidget):
         left_lines, right_lines, lfmt, rfmt, groups, hunks, lnum, rnum = self._split(text or "")
         self._fill(self.left, left_lines, lfmt)
         self._fill(self.right, right_lines, rfmt)
+        # 변경 줄은 글자 뒤만이 아니라 줄 전체 폭을 칠하고, 반대편의 빈 채움 줄은
+        # 회색으로 칠해 "이쪽엔 대응하는 줄이 없다"를 보이게 한다.
+        for start, ndels, nadds in groups:
+            n = max(ndels, nadds)
+            self._paint_rows(self.left, start, ndels, n, "#ffeef0")
+            self._paint_rows(self.right, start, nadds, n, "#e6ffed")
         self.left.set_line_numbers(lnum)
         self.right.set_line_numbers(rnum)
         self._connector.set_groups(groups)
@@ -338,6 +357,18 @@ class SideBySideDiffView(QWidget):
             pane._ctx_path, pane._ctx_staged = path, staged
             pane._nav_highlight = None
             pane.viewport().update()
+
+    @staticmethod
+    def _paint_rows(pane, start, used, total, color):
+        cur = QTextCursor(pane.document())
+        for i in range(total):
+            block = pane.document().findBlockByNumber(start + i)
+            if not block.isValid():
+                break
+            bf = QTextBlockFormat()
+            bf.setBackground(QColor(color if i < used else "#eceff1"))
+            cur.setPosition(block.position())
+            cur.setBlockFormat(bf)
 
     @staticmethod
     def _fill(pane, lines, fmts):
@@ -387,7 +418,7 @@ class SideBySideDiffView(QWidget):
         lnum, rnum = [], []   # 줄마다 실제 파일 줄 번호(머리글/빈 채움 줄은 None)
         old_no = new_no = 0
         dels, adds = [], []
-        groups = []     # [(start_row, ndels, nadds), ...] — 좌/우 둘 다 내용이 있는 "교체" 구간(커넥터용)
+        groups = []     # [(start_row, ndels, nadds), ...] — 연속 변경 묶음(삭제만/추가만/교체, 커넥터·줄 배경용)
         hunks = []      # [(start_row, end_row, ndel, nadd, patch), ...] — 헝크(@@) 단위(이동/강조/우클릭용)
         header_lines: list = []   # 첫 헝크 전까지의 "diff --git"/"---"/"+++" 등 — 단일 파일 diff 가정
         cur_hunk_start = None
@@ -396,7 +427,7 @@ class SideBySideDiffView(QWidget):
         def flush():
             nonlocal old_no, new_no
             n = max(len(dels), len(adds))
-            if dels and adds:
+            if dels or adds:
                 groups.append((len(left), len(dels), len(adds)))
             for i in range(n):
                 d = dels[i] if i < len(dels) else ""
@@ -523,6 +554,11 @@ class DiffPanel(QWidget):
         lay.setSpacing(2)
 
         toggle_row = QHBoxLayout()
+        # 왼쪽 위: 지금 보고 있는 파일 이름과 상태(수정/추가/삭제/이름 변경), 줄 수
+        self.title_label = QLabel()
+        self.title_label.setTextFormat(Qt.RichText)
+        toggle_row.addWidget(self.title_label)
+        toggle_row.addStretch(1)
         self._prev_hunk_btn = QPushButton("▲ 이전 변경")
         self._prev_hunk_btn.setToolTip("이전으로 변경된 부분으로 이동해 강조 표시")
         self._prev_hunk_btn.clicked.connect(lambda: self.view.goto_prev_hunk())
@@ -531,7 +567,6 @@ class DiffPanel(QWidget):
         self._next_hunk_btn.clicked.connect(lambda: self.view.goto_next_hunk())
         toggle_row.addWidget(self._prev_hunk_btn)
         toggle_row.addWidget(self._next_hunk_btn)
-        toggle_row.addStretch(1)
         lay.addLayout(toggle_row)
 
         self.view = SideBySideDiffView(interactive=interactive)
@@ -550,6 +585,56 @@ class DiffPanel(QWidget):
         has_hunks = bool(self.view._hunks)
         self._prev_hunk_btn.setEnabled(has_hunks)
         self._next_hunk_btn.setEnabled(has_hunks)
+        self.title_label.setText(_diff_title(text or "", self.view._hunks))
+
+
+# diff 파일 상태 → (글자, 색). 색만으로 구분하지 않도록 글자를 같이 쓴다.
+_FILE_STATUS = {
+    "added": ("추가", "#22863a"),
+    "deleted": ("삭제", "#cb2431"),
+    "renamed": ("이름 변경", "#6f42c1"),
+    "modified": ("수정", "#e36209"),
+}
+
+
+def _diff_files(text: str) -> list:
+    """unified diff 텍스트 → [(경로, 상태), ...] (상태는 _FILE_STATUS 키)."""
+    files = []
+    for line in text.split("\n"):
+        if line.startswith("diff --git "):
+            # "diff --git a/X b/Y" — 이후 경로(b/ 쪽)를 쓴다
+            path = line.split(" b/", 1)[-1] if " b/" in line else line[11:]
+            files.append([path, "modified"])
+        elif not files:
+            continue
+        elif line.startswith("new file mode"):
+            files[-1][1] = "added"
+        elif line.startswith("deleted file mode"):
+            files[-1][1] = "deleted"
+        elif line.startswith("rename from"):
+            files[-1][1] = "renamed"
+    return [tuple(f) for f in files]
+
+
+def _diff_title(text: str, hunks: list) -> str:
+    files = _diff_files(text)
+    ndel = sum(h[2] for h in hunks)
+    nadd = sum(h[3] for h in hunks)
+    counts = (f'&nbsp;&nbsp;<span style="color:#cb2431">-{ndel}</span>'
+              f' <span style="color:#22863a">+{nadd}</span>')
+    if not files:
+        return ""
+    if len(files) == 1:
+        path, st = files[0]
+        word, color = _FILE_STATUS[st]
+        return (f'<b>{html.escape(path)}</b>&nbsp;&nbsp;'
+                f'<span style="color:{color}">[{word}]</span>{counts}')
+    by = {}
+    for _p, st in files:
+        by[st] = by.get(st, 0) + 1
+    parts = " · ".join(f'<span style="color:{_FILE_STATUS[k][1]}">{_FILE_STATUS[k][0]} {v}</span>'
+                       for k, v in by.items())
+    return f"<b>파일 {len(files)}개 변경</b>&nbsp;&nbsp;({parts}){counts}"
 
 
 class CheckoutDialog(QDialog):
