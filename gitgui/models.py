@@ -120,7 +120,7 @@ class LogModel(QAbstractTableModel):
 
 # ----------------------------------------------------- file-change model
 class FileChangeModel(QAbstractTableModel):
-    COLS = ["", "경로"]
+    COLS = ["이름", "상태", "폴더"]
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -154,11 +154,17 @@ class FileChangeModel(QAbstractTableModel):
         if not index.isValid():
             return None
         fc = self._items[index.row()]
+        col = index.column()
+        folder, _sep, name = fc.path.rstrip("/").rpartition("/")
         if role == Qt.DisplayRole:
-            if index.column() == 0:
-                return fc.display_status
+            if col == 0:
+                return name
+            if col == 1:
+                return fc.display_status if not fc.orig_path else f"{fc.display_status} ← {fc.orig_path}"
+            return folder
+        if role == Qt.ToolTipRole:
             return fc.path if not fc.orig_path else f"{fc.orig_path} → {fc.path}"
-        if role == Qt.DecorationRole and index.column() == 0:
+        if role == Qt.DecorationRole and col == 0:
             return status_icon(fc.status_code)
         if role == Qt.UserRole:
             return fc

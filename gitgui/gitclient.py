@@ -500,11 +500,21 @@ class GitClient:
         return self._run("branch", "-m", old, new)
 
     # ---------------------------------------------------------- integrate
-    def merge(self, ref: str, no_ff=False):
+    def merge(self, ref: str, no_ff=False, ff_only=False):
         args = ["merge", ref]
         if no_ff:
             args.insert(1, "--no-ff")
+        if ff_only:
+            args.insert(1, "--ff-only")
         return self._run(*args)
+
+    def amend_message(self, message: str):
+        """HEAD 커밋 메시지만 바꾼다(--only: 스테이지된 변경은 끼워 넣지 않음)."""
+        return self._run("commit", "--amend", "--only", "-m", message)
+
+    def format_patch(self, commit_hash: str, out_dir: str) -> str:
+        """커밋 하나를 .patch 파일로 저장하고 만든 파일 경로를 돌려준다."""
+        return self._run("format-patch", "-1", commit_hash, "-o", out_dir).strip()
 
     def rebase(self, upstream: str):
         return self._run("rebase", upstream)

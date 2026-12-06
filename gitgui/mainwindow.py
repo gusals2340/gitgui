@@ -241,6 +241,7 @@ class MainWindow(QMainWindow):
         self.log_view.doubleClicked.connect(self._log_double_clicked)
         self.log_view.setContextMenuPolicy(Qt.CustomContextMenu)
         self.log_view.customContextMenuRequested.connect(self._log_menu)
+        self._build_commit_actions()
         wrap_lay.addWidget(self.log_view)
         return wrap
 
@@ -301,7 +302,8 @@ class MainWindow(QMainWindow):
             QAbstractItemView.ExtendedSelection if interactive else QAbstractItemView.SingleSelection)
         view.verticalHeader().setVisible(False)
         view.setShowGrid(False)
-        view.setColumnWidth(0, 70)
+        view.setColumnWidth(0, 170)   # 이름
+        view.setColumnWidth(1, 70)    # 상태(나머지 폭은 폴더)
         view.horizontalHeader().setStretchLastSection(True)
         if interactive:
             view.doubleClicked.connect(self._file_double_clicked)
@@ -1123,20 +1125,117 @@ class MainWindow(QMainWindow):
         c = self.log_model.commit_at(rows[0])
         if not c or not c.hash:
             return
+        is_head = c.hash == self.client.head_hash()
         menu = QMenu(self)
-        menu.addAction("체크아웃…", lambda: self._checkout_at(c))
-        menu.addAction("여기에 새 브랜치…", lambda: self._branch_at(c.hash))
-        menu.addAction("여기에 태그…", lambda: self._tag_at(c.hash))
-        menu.addSeparator()
-        menu.addAction("체리픽", lambda: self._do(lambda: self.client.cherry_pick(c.hash)))
-        menu.addAction("되돌리기(revert)", lambda: self._do(lambda: self.client.revert(c.hash)))
-        menu.addSeparator()
-        menu.addAction("여기부터 인터랙티브 리베이스…", lambda: self._rebase_interactive_at(c.hash))
-        menu.addSeparator()
-        for label, mode in [("Soft 리셋", "--soft"), ("Mixed 리셋", "--mixed"), ("Hard 리셋", "--hard")]:
-            menu.addAction(f"현재 브랜치를 여기로 {label}",
-                           lambda m=mode: self._reset_to(c.hash, m))
+        for item in self._commit_actions:
+            if item is None:
+                menu.addSeparator()
+                continue
+            act, only_head = item
+            act.setEnabled(not only_head or is_head)
+            menu.addAction(act)
         menu.exec(self.log_view.viewport().mapToGlobal(pos))
+
+    def _build_commit_actions(self):
+        """커밋(그래프 행) 작업 목록. 우클릭 메뉴와 단축키가 같은 QAction 을 공유한다
+        (단축키는 그래프에 포커스가 있을 때만, 선택한 커밋 기준으로 동작)."""
+        def on_commit(fn):
+            def run():
+                rows = self._selected_rows(self.log_view)
+                c = self.log_model.commit_at(rows[0]) if rows and self.client else None
+                if c and c.hash:
+                    fn(c)
+            return run
+
+        spec = [
+            ("체크아웃…", "Ctrl+G", self._checkout_at, False),
+            ("브랜치 추가…", "F7", lambda c: self._branch_at(c.hash), False),
+            ("태그 추가…", "Shift+F7", lambda c: self._tag_at(c.hash), False),
+            None,
+            ("현재 브랜치에 머지…", "Ctrl+M", self._merge_commit, False),
+            ("체리픽", "Ctrl+Shift+M",
+             lambda c: self._do(lambda: self.client.cherry_pick(c.hash)), False),
+            ("되돌리기(revert)", "Ctrl+Alt+M",
+             lambda c: self._do(lambda: self.client.revert(c.hash)), False),
+            ("현재 브랜치를 여기로 리베이스…", "Ctrl+D", self._rebase_onto_commit, False),
+            ("여기부터 인터랙티브 리베이스…", None,
+             lambda c: self._rebase_interactive_at(c.hash), False),
+            None,
+            ("현재 브랜치를 여기로 리셋…", "Ctrl+R", self._reset_menu, False),
+            None,
+            ("커밋 메시지 수정…(HEAD 커밋만)", "F2", self._edit_head_message, True),
+            None,
+            ("이 메시지로 새 커밋 작성", "Ctrl+Shift+K", self._use_message, False),
+            ("메시지 복사", None,
+             lambda c: self._copy(self.client.commit_message(c.hash), "커밋 메시지"), False),
+            ("해시 복사", None, lambda c: self._copy(c.hash, "커밋 해시"), False),
+            None,
+            ("패치 파일로 저장…", None, self._save_patch, False),
+            ("빨리 감기 머지(fast-forward)", None,
+             lambda c: self._do(lambda: self.client.merge(c.hash, ff_only=True)), False),
+        ]
+        self._commit_actions = []
+        for item in spec:
+            if item is None:
+                self._commit_actions.append(None)
+                continue
+            text, key, fn, only_head = item
+            act = QAction(text, self.log_view)
+            if key:
+                act.setShortcut(QKeySequence(key))
+                act.setShortcutContext(Qt.WidgetWithChildrenShortcut)
+                act.setShortcutVisibleInContextMenu(True)
+            act.triggered.connect(on_commit(fn))
+            self.log_view.addAction(act)
+            self._commit_actions.append((act, only_head))
+
+    def _merge_commit(self, c: Commit):
+        # 그 커밋에 브랜치가 있으면 브랜치 이름으로 머지(머지 커밋 메시지가 읽기 좋게)
+        names = [n for n, k in _parse_refs(c.refs) if k in ("local", "remote")]
+        target = names[0] if names else c.hash
+        shown = target if names else c.short
+        if QMessageBox.question(self, "머지", f"현재 브랜치에 '{shown}' 을(를) 머지할까요?") == QMessageBox.Yes:
+            self._do(lambda: self.client.merge(target))
+
+    def _rebase_onto_commit(self, c: Commit):
+        if QMessageBox.question(self, "리베이스",
+                                f"현재 브랜치를 {c.short} 위로 리베이스할까요?") == QMessageBox.Yes:
+            self._do(lambda: self.client.rebase(c.hash))
+
+    def _reset_menu(self, c: Commit):
+        modes = ["Mixed — 작업 파일 유지, 스테이지만 비움", "Soft — 작업 파일·스테이지 유지",
+                 "Hard — 작업 파일 변경까지 모두 버림"]
+        choice, ok = QInputDialog.getItem(self, "리셋", f"현재 브랜치를 {c.short} 로 리셋하는 방식:",
+                                          modes, 0, False)
+        if ok:
+            self._reset_to(c.hash, "--" + choice.split(" ")[0].lower())
+
+    def _edit_head_message(self, c: Commit):
+        if c.hash != self.client.head_hash():
+            return
+        msg, ok = QInputDialog.getMultiLineText(self, "커밋 메시지 수정", "메시지:",
+                                                self.client.commit_message(c.hash))
+        if ok and msg.strip():
+            self._do(lambda: self.client.amend_message(msg.strip()))
+
+    def _use_message(self, c: Commit):
+        self.commit_msg.setPlainText(self.client.commit_message(c.hash))
+        self.statusBar().showMessage("커밋 메시지 칸에 넣었습니다(작업 트리 행에서 커밋)", 4000)
+
+    def _copy(self, text: str, what: str):
+        QApplication.clipboard().setText(text)
+        self.statusBar().showMessage(f"{what}를 복사했습니다", 3000)
+
+    def _save_patch(self, c: Commit):
+        out_dir = QFileDialog.getExistingDirectory(self, "패치를 저장할 폴더")
+        if not out_dir:
+            return
+        try:
+            path = self.client.format_patch(c.hash, out_dir)
+        except GitError as e:
+            QMessageBox.critical(self, "패치 저장 실패", str(e))
+            return
+        self.statusBar().showMessage(f"패치 저장: {path}", 5000)
 
     def _branch_at(self, rev):
         name, ok = QInputDialog.getText(self, "새 브랜치", "이름:")
@@ -1193,9 +1292,11 @@ class MainWindow(QMainWindow):
             "worktree_files_splitter": self.worktree_files_splitter,
             "commit_splitter": self.commit_splitter,
             "log_header": self.log_view.horizontalHeader(),
-            "unstaged_header": self.unstaged_view.horizontalHeader(),
-            "staged_header": self.staged_view.horizontalHeader(),
-            "commit_files_header": self.commit_files_view.horizontalHeader(),
+            # 파일 목록은 "이름/상태/폴더" 3칸이 되면서 키를 바꿨다 — 예전 2칸 너비가
+            # 새 칸에 엉뚱하게 덮어씌워지지 않게.
+            "unstaged_header3": self.unstaged_view.horizontalHeader(),
+            "staged_header3": self.staged_view.horizontalHeader(),
+            "commit_files_header3": self.commit_files_view.horizontalHeader(),
         }
 
     def _restore_layout(self):
