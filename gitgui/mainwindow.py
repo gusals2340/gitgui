@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
                                QPushButton, QSplitter, QStackedWidget,
-                               QStyleFactory, QTableView, QTreeWidget,
+                               QStyleFactory, QTableView, QTextBrowser, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .gitclient import Commit, GitClient, GitError
@@ -247,26 +247,51 @@ class MainWindow(QMainWindow):
     def _build_commit_page(self) -> QWidget:
         self.commit_splitter = v = QSplitter(Qt.Vertical)
 
+        # 위: [아바타 | 커밋/작성자/부모/자식 — 회색 이름표 + 값 정렬] / 아래: 전체 메시지
         detail = QWidget()
-        detail_lay = QHBoxLayout(detail)
-        detail_lay.setContentsMargins(6, 6, 6, 6)
+        detail_v = QVBoxLayout(detail)
+        detail_v.setContentsMargins(6, 6, 6, 6)
+        detail_v.setSpacing(6)
+        head = QHBoxLayout()
+        head.setSpacing(10)
         self.commit_avatar = QLabel()
-        self.commit_avatar.setFixedSize(40, 40)
-        detail_lay.addWidget(self.commit_avatar)
+        self.commit_avatar.setFixedSize(56, 56)
+        head.addWidget(self.commit_avatar, 0, Qt.AlignTop)
         self.commit_detail_label = QLabel()
         self.commit_detail_label.setTextFormat(Qt.RichText)
         self.commit_detail_label.setTextInteractionFlags(Qt.TextBrowserInteraction)
-        self.commit_detail_label.setWordWrap(True)
-        self.commit_detail_label.linkActivated.connect(self._goto_commit)
-        detail_lay.addWidget(self.commit_detail_label, 1)
+        self.commit_detail_label.linkActivated.connect(self._commit_detail_link)
+        head.addWidget(self.commit_detail_label, 1)
+        detail_v.addLayout(head)
+        self.commit_message_view = QTextBrowser()
+        self.commit_message_view.setOpenLinks(False)
+        detail_v.addWidget(self.commit_message_view, 1)
         v.addWidget(detail)
 
         self.commit_files_model = FileChangeModel()
         self.commit_files_view = self._file_view(
             self.commit_files_model, self._show_commit_file_diff, interactive=False)
-        v.addWidget(self._titled(self.commit_files_view, "변경된 파일"))
-        v.setSizes([90, 160])
+        files_box = QWidget()
+        files_lay = QVBoxLayout(files_box)
+        files_lay.setContentsMargins(0, 0, 0, 0)
+        files_lay.setSpacing(2)
+        self.commit_file_filter = QLineEdit()
+        self.commit_file_filter.setPlaceholderText("파일 이름/경로 필터(입력하면 바로 거름)")
+        self.commit_file_filter.setClearButtonEnabled(True)
+        self.commit_file_filter.textChanged.connect(lambda _t: self._apply_commit_file_filter())
+        files_lay.addWidget(self.commit_file_filter)
+        files_lay.addWidget(self.commit_files_view)
+        v.addWidget(self._titled(files_box, "변경된 파일"))
+        v.setSizes([170, 160])
         return v
+
+    def _apply_commit_file_filter(self):
+        """커밋 파일 목록에서 경로에 필터 글자가 없는 행을 숨긴다(대소문자 무시)."""
+        text = self.commit_file_filter.text().strip().lower()
+        for row in range(self.commit_files_model.rowCount()):
+            fc = self.commit_files_model.item_at(row)
+            hay = f"{fc.orig_path or ''} {fc.path}".lower()
+            self.commit_files_view.setRowHidden(row, bool(text) and text not in hay)
 
     def _file_view(self, model, on_select, interactive=True) -> QTableView:
         view = QTableView()
@@ -1001,11 +1026,13 @@ class MainWindow(QMainWindow):
         except GitError as e:
             files, text = [], str(e)
         self.commit_files_model.set_items(files)
+        self._apply_commit_file_filter()
         self.diff_panel.show_text(text)
 
     def _render_commit_detail(self, c: Commit):
-        """우측 상세 패널: 아바타 + 해시·작성자·날짜 + 부모/자식 커밋 링크."""
-        self.commit_avatar.setPixmap(avatar_pixmap(c.author_name))
+        """우측 상세 패널: 아바타 + (커밋/작성자/부모/자식을 회색 이름표와 값으로
+        줄 맞춰 정렬) + 아래에 제목·본문 전체 메시지."""
+        self.commit_avatar.setPixmap(avatar_pixmap(c.author_name, 56))
         when = _dt.datetime.fromtimestamp(c.when).strftime("%Y-%m-%d %H:%M") if c.when else "?"
         parents = ", ".join(
             f'<a href="{p}">{p[:9]}</a>' for p in c.parents) or "(없음 — 첫 커밋)"
@@ -1013,13 +1040,34 @@ class MainWindow(QMainWindow):
         kids = ", ".join(
             f'<a href="{ch.hash}">{"작업 트리" if not ch.hash else ch.short}</a>' for ch in children
         ) or "(없음)"
+        rows = [
+            ("커밋", f'<a href="copy:{c.hash}">{c.hash[:9]}</a>'
+                     ' <span style="color:#9aa0a6">(클릭하면 전체 해시 복사)</span>'),
+            ("작성자", f"<b>{html.escape(c.author_name)}</b> "
+                      f'<span style="color:#9aa0a6">&lt;{html.escape(c.author_email)}&gt;</span>'),
+            ("날짜", when),
+            ("부모", parents),
+            ("자식", kids),
+        ]
         self.commit_detail_label.setText(
-            f"<b>{html.escape(c.subject)}</b><br>"
-            f"해시: {c.hash}<br>"
-            f"작성자: {html.escape(c.author_name)} &lt;{html.escape(c.author_email)}&gt;<br>"
-            f"날짜: {when}<br>"
-            f"부모: {parents}<br>"
-            f"자식: {kids}")
+            '<table cellspacing="0" cellpadding="1">' + "".join(
+                f'<tr><td align="right" style="color:#9aa0a6; padding-right:8px">{k}</td>'
+                f"<td>{v}</td></tr>" for k, v in rows) + "</table>")
+        try:
+            msg = self.client.commit_message(c.hash)
+        except GitError:
+            msg = c.subject
+        subject, _sep, body = msg.partition("\n")
+        self.commit_message_view.setHtml(
+            f'<p style="font-weight:bold; font-size:11pt">{html.escape(subject)}</p>'
+            f'<p style="white-space:pre-wrap">{html.escape(body.strip())}</p>')
+
+    def _commit_detail_link(self, href: str):
+        if href.startswith("copy:"):
+            QApplication.clipboard().setText(href[5:])
+            self.statusBar().showMessage(f"커밋 해시를 복사했습니다: {href[5:]}", 3000)
+        else:
+            self._goto_commit(href)
 
     def _children_of(self, commit_hash: str) -> list:
         return [c for c in (self.log_model.commit_at(r) for r in range(self.log_model.rowCount()))

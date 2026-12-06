@@ -474,7 +474,11 @@ class GitClient:
         return self._run(*args)
 
     def last_commit_message(self) -> str:
-        return self._run("log", "-1", "--pretty=%B", check=False).rstrip("\n")
+        return self.commit_message("HEAD")
+
+    def commit_message(self, rev: str) -> str:
+        """커밋 전체 메시지(제목 + 본문)."""
+        return self._run("log", "-1", "--pretty=%B", rev, "--", check=False).rstrip("\n")
 
     # ------------------------------------------------------------ branches
     def checkout(self, name: str):
