@@ -180,6 +180,108 @@ class GitClient:
             raise
         return None
 
+    # ------------------------------------------------------ 저장소 만들기/찾기
+    @staticmethod
+    def init_repo(path: str) -> str:
+        os.makedirs(path, exist_ok=True)
+        return GitClient(path)._run("init")
+
+    @staticmethod
+    def clone(url: str, dest: str, on_progress=None) -> str:
+        parent = os.path.dirname(os.path.abspath(dest)) or "."
+        os.makedirs(parent, exist_ok=True)
+        return GitClient(parent)._run_streaming("clone", "--progress", url, os.path.abspath(dest),
+                                                 on_progress=on_progress)
+
+    @staticmethod
+    def find_repos(root: str, max_depth: int = 4) -> list:
+        """root 아래(최대 max_depth 단계)에서 .git 이 있는 폴더를 찾는다(파일 시스템만 봄)."""
+        found = []
+        root = os.path.abspath(root)
+        base_depth = root.rstrip("\\/").count(os.sep)
+        skip = {"node_modules", ".venv", "venv", "__pycache__", ".git"}
+        for cur, dirs, files in os.walk(root):
+            if ".git" in dirs or ".git" in files:
+                found.append(cur)
+                dirs[:] = []          # 저장소 안쪽은 더 들어가지 않음(서브모듈은 별도 메뉴)
+                continue
+            if cur.count(os.sep) - base_depth >= max_depth:
+                dirs[:] = []
+                continue
+            dirs[:] = [d for d in dirs if d not in skip and not d.startswith(".")]
+        return sorted(found)
+
+    # --------------------------------------------------------------- worktree
+    def worktree_list(self) -> list:
+        """[(경로, 브랜치 또는 "(detached)", HEAD 해시), ...] — 첫 항목이 메인 작업 트리."""
+        out = self._run("worktree", "list", "--porcelain", check=False)
+        res, cur = [], {}
+        for line in out.splitlines() + [""]:
+            if not line:
+                if cur:
+                    res.append((os.path.normpath(cur.get("worktree", "")),
+                                cur.get("branch", "(detached)").replace("refs/heads/", ""),
+                                cur.get("HEAD", "")))
+                cur = {}
+                continue
+            key, _sp, val = line.partition(" ")
+            cur[key] = val
+        return res
+
+    def worktree_add(self, path: str, new_branch: str = "", start: str = "") -> str:
+        args = ["worktree", "add"]
+        if new_branch:
+            args += ["-b", new_branch]
+        args.append(path)
+        if start:
+            args.append(start)
+        return self._run(*args)
+
+    def worktree_remove(self, path: str, force: bool = False) -> str:
+        args = ["worktree", "remove", path]
+        if force:
+            args.insert(2, "--force")
+        return self._run(*args)
+
+    def worktree_prune(self) -> str:
+        return self._run("worktree", "prune", "-v")
+
+    # ----------------------------------------------------------------- config
+    def config_get(self, key: str, scope: str = "local") -> str:
+        return self._run("config", f"--{scope}", "--get", key, check=False).strip()
+
+    def config_set(self, key: str, value: str, scope: str = "local"):
+        if value == "":
+            return self._run("config", f"--{scope}", "--unset", key, check=False)
+        return self._run("config", f"--{scope}", key, value)
+
+    def config_path(self, scope: str) -> str:
+        """설정 파일 경로: local=.git/config, global=~/.gitconfig."""
+        if scope == "local":
+            return os.path.join(self._git_dir(), "config")
+        return os.path.join(os.path.expanduser("~"), ".gitconfig")
+
+    # ------------------------------------------------------------- submodule
+    def submodules(self) -> list:
+        """[(경로, 상태, 커밋), ...] 상태: 정상/초기화 안 됨/다른 커밋/충돌."""
+        out = self._run("submodule", "status", "--recursive", check=False)
+        res = []
+        for line in out.splitlines():
+            if not line.strip():
+                continue
+            flag, rest = line[0], line[1:].split()
+            if len(rest) < 2:
+                continue
+            state = {"-": "초기화 안 됨", "+": "다른 커밋", "U": "충돌"}.get(flag, "정상")
+            res.append((rest[1], state, rest[0][:9]))
+        return res
+
+    def submodule_update(self) -> str:
+        return self._run("submodule", "update", "--init", "--recursive")
+
+    def submodule_add(self, url: str, path: str) -> str:
+        return self._run("submodule", "add", url, path)
+
     # ------------------------------------------------------------------ status
     def status(self) -> RepoStatus:
         out = self._run("status", "--porcelain=v2", "--branch", "-z")

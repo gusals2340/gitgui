@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import datetime as _dt
 import html
+import json
 import os
+import re
 import sys
 import time
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings, QSize, Qt
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QIcon,
                            QKeySequence, QPainter, QPalette, QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
@@ -16,14 +18,16 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
                                QPushButton, QSplitter, QStackedWidget,
-                               QStyleFactory, QTableView, QTextBrowser, QTreeWidget,
-                               QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QStyleFactory, QTableView, QTextBrowser, QToolBar,
+                               QToolButton, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from .gitclient import Commit, GitClient, GitError
 from .models import FileChangeModel, LogModel
-from .widgets import (CheckoutDialog, ConflictResolveDialog, DiffPanel, GitignoreDialog,
-                      GraphDelegate, InteractiveRebaseDialog, ProgressDialog,
-                      RemoteManagerDialog, TextDialog, _parse_refs, avatar_pixmap)
+from .widgets import (CheckListDialog, CheckoutDialog, CloneDialog, ConflictResolveDialog,
+                      DiffPanel, GitignoreDialog, GraphDelegate, InteractiveRebaseDialog,
+                      ProgressDialog, RemoteManagerDialog, RepoSettingsDialog, TextDialog,
+                      WorktreeAddDialog, _parse_refs, action_icon, avatar_pixmap)
 from .workers import run_async
 
 
@@ -96,6 +100,8 @@ class MainWindow(QMainWindow):
 
         self.repo_list = QListWidget()
         self.repo_list.itemClicked.connect(self._repo_list_clicked)
+        self.repo_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.repo_list.customContextMenuRequested.connect(self._repo_list_menu)
         self.left_splitter.addWidget(self._titled(self.repo_list, "저장소"))
 
         self.tree = QTreeWidget()
@@ -326,9 +332,25 @@ class MainWindow(QMainWindow):
     # -------------------------------------------------------------- actions
     def _build_actions(self):
         m_repo = self.menuBar().addMenu("저장소")
-        self._act(m_repo, "열기…", self.choose_repo, "Ctrl+O")
-        self._act(m_repo, "새로고침", self.refresh, "F5")
+        self._act(m_repo, "열기 또는 새로 만들기…", self.choose_repo, "Ctrl+O")
+        self._act(m_repo, "그룹 추가…", self._add_repo_group)
+        self._act(m_repo, "클론…", self._clone_repo, "Ctrl+Shift+O")
+        self._act(m_repo, "저장소 찾기…", self._search_repos)
+        self._act(m_repo, "저장소 닫기", self._close_repo)
+        m_repo.addSeparator()
+        self._act(m_repo, "워크트리 추가…", self._add_worktree)
+        self._act(m_repo, "워크트리 제거…", self._remove_worktree)
+        self._act(m_repo, "오래된 워크트리 정리", self._prune_worktrees)
+        m_repo.addSeparator()
+        self._act(m_repo, "서브모듈 추가…", self._add_submodule)
+        self._act(m_repo, "서브모듈 모두 초기화/업데이트", self._update_submodules)
+        m_repo.addSeparator()
+        self._act(m_repo, "저장소 설정…", self._repo_settings, "Alt+Return")
+        m_cfg = m_repo.addMenu("Git 설정 파일 편집")
+        self._act(m_cfg, "이 저장소(.git/config)…", lambda: self._edit_git_config("local"))
+        self._act(m_cfg, "전역(~/.gitconfig)…", lambda: self._edit_git_config("global"))
         self._act(m_repo, ".gitignore 편집…", self._edit_gitignore)
+        self._act(m_repo, "새로고침", self.refresh, "F5")
         m_repo.addSeparator()
         self._act(m_repo, "종료", self.close, "Ctrl+Q")
 
@@ -357,31 +379,235 @@ class MainWindow(QMainWindow):
             theme_group.addAction(act)
             m_view.addAction(act)
 
+        # 툴바: 아이콘 + 아래 글자(색만으로 구분하지 않게). 드롭다운(▾)은 관련 동작 묶음.
         tb = self.addToolBar("main")
         tb.setMovable(False)
-        self._act(tb, "열기", self.choose_repo)
-        self._act(tb, "새로고침", self.refresh)
+        tb.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        tb.setIconSize(QSize(28, 28))
+        self._act(tb, "열기", self.choose_repo, icon="open")
+        self._act(tb, "새로고침", self.refresh, icon="refresh")
         tb.addSeparator()
-        self._act(tb, "Fetch", self.do_fetch)
-        self._act(tb, "Pull", self.do_pull)
-        self._act(tb, "Push", self.do_push)
+        self._act(tb, "Fetch", self.do_fetch, icon="fetch")
+        self._act(tb, "Pull", self.do_pull, icon="pull", menu=[
+            ("Pull (merge)", self.do_pull),
+            ("Pull (rebase)", lambda: self.do_pull(rebase=True)),
+            ("Fetch 만", self.do_fetch)])
+        self._act(tb, "Sync", self.do_sync, icon="sync")
+        self._act(tb, "Push", self.do_push, icon="push", menu=[
+            ("Push", self.do_push),
+            ("강제 Push(--force-with-lease)…", self.do_force_push)])
         tb.addSeparator()
-        self._act(tb, "스태시", self.stash_save)
+        self._act(tb, "스테이지", self.stage_selected, icon="stage")
+        self._act(tb, "언스테이지", self.unstage_selected, icon="unstage")
+        self._act(tb, "되돌리기", self.discard_selected, icon="discard")
+        tb.addSeparator()
+        self._act(tb, "스태시 저장", self.stash_save, icon="stash_save")
+        self.apply_stash_act = self._act(tb, "스태시 적용", self.apply_latest_stash,
+                                         icon="stash_apply", menu=[])
+        self.apply_stash_act.menu().aboutToShow.connect(self._fill_stash_menu)
 
-    def _act(self, target, text, slot, shortcut=None):
+    def _act(self, target, text, slot, shortcut=None, icon=None, menu=None):
         act = QAction(text, self)
-        act.triggered.connect(slot)
+        act.triggered.connect(lambda _checked=False: slot())
         if shortcut:
             act.setShortcut(QKeySequence(shortcut))
+        if icon:
+            act.setIcon(action_icon(icon))
+        if menu is not None:
+            m = QMenu(self)
+            for label, fn in menu:
+                m.addAction(label, fn)
+            act.setMenu(m)
         target.addAction(act)
+        if menu is not None and isinstance(target, QToolBar):
+            # 버튼 본체를 누르면 기본 동작, 오른쪽 ▾ 를 누르면 메뉴
+            target.widgetForAction(act).setPopupMode(QToolButton.MenuButtonPopup)
         return act
+
+    def _fill_stash_menu(self):
+        m = self.apply_stash_act.menu()
+        m.clear()
+        stashes = self.client.stashes() if self.client else []
+        if not stashes:
+            m.addAction("(스태시 없음)").setEnabled(False)
+        for ref, msg in stashes:
+            m.addAction(f"{ref}  {msg}  적용", lambda r=ref: self._do(lambda: self.client.stash_apply(r)))
+            m.addAction(f"{ref}  {msg}  꺼내기(pop)",
+                        lambda r=ref: self._do(lambda: self.client.stash_apply(r, pop=True)))
+
+    def apply_latest_stash(self):
+        if not self.client:
+            return
+        stashes = self.client.stashes()
+        if not stashes:
+            self.statusBar().showMessage("적용할 스태시가 없습니다", 3000)
+            return
+        ref, msg = stashes[0]
+        if QMessageBox.question(self, "스태시 적용", f"가장 최근 스태시를 적용할까요?\n{ref}  {msg}") == QMessageBox.Yes:
+            self._do(lambda: self.client.stash_apply(ref))
 
     # ----------------------------------------------------------- repo open
     def choose_repo(self):
-        d = QFileDialog.getExistingDirectory(self, "Git 저장소 폴더 선택",
+        """폴더를 골라 연다. git 저장소가 아니면 그 자리에 새로 만들지 묻는다."""
+        d = QFileDialog.getExistingDirectory(self, "Git 저장소 폴더 선택(없으면 새로 만듦)",
                                              self.settings.value("last_repo", os.getcwd()))
-        if d:
-            self.open_repo(d)
+        if not d:
+            return
+        if not GitClient.find_repo(d):
+            if QMessageBox.question(self, "새 저장소",
+                                    f"Git 저장소가 아닙니다:\n{d}\n\n여기에 새 저장소를 만들까요(git init)?"
+                                    ) != QMessageBox.Yes:
+                return
+            try:
+                GitClient.init_repo(d)
+            except GitError as e:
+                QMessageBox.critical(self, "저장소 만들기 실패", str(e))
+                return
+        self.open_repo(d)
+
+    def _clone_repo(self):
+        dlg = CloneDialog(self, self.settings.value("clone_dir", os.path.expanduser("~")))
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        url, dest = dlg.url_edit.text().strip(), dlg.dest()
+        self.settings.setValue("clone_dir", dlg.dir_edit.text().strip())
+        if os.path.exists(dest) and os.listdir(dest):
+            QMessageBox.warning(self, "클론", f"이미 비어 있지 않은 폴더입니다:\n{dest}")
+            return
+        self._async(lambda on_progress=None: GitClient.clone(url, dest, on_progress=on_progress),
+                    "클론", on_ok=lambda: self.open_repo(dest))
+
+    def _search_repos(self):
+        root = QFileDialog.getExistingDirectory(self, "저장소를 찾을 상위 폴더", os.path.expanduser("~"))
+        if not root:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            found = GitClient.find_repos(root)
+        finally:
+            QApplication.restoreOverrideCursor()
+        known = {os.path.normcase(p) for p in self._recent_repos()}
+        new = [p for p in found if os.path.normcase(p) not in known]
+        if not new:
+            QMessageBox.information(self, "저장소 찾기", "새로 추가할 저장소를 찾지 못했습니다.")
+            return
+        dlg = CheckListDialog(self, "저장소 찾기", f"{root} 아래에서 찾은 저장소({len(new)}개) — 목록에 추가할 것:", new)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        recents = dlg.checked_items() + self._recent_repos()
+        self.settings.setValue("recent_repos", recents[:max(self.MAX_RECENT, len(dlg.checked_items()))])
+        self._populate_repo_list(self._recent_repos(), current=self.client.workdir if self.client else "")
+
+    def _close_repo(self):
+        """현재 저장소를 닫고 빈 화면으로(목록에는 남김)."""
+        self.client = None
+        self._current_commit = None
+        for m in (self.unstaged_model, self.staged_model, self.commit_files_model):
+            m.set_items([])
+        self.log_model.set_commits([])
+        self.tree.clear()
+        self.diff_panel.show_text("")
+        self.setWindowTitle("GitGui")
+        self.status_label.setText("저장소 없음")
+        self.settings.setValue("last_repo", "")
+        self.repo_list.clearSelection()
+
+    # ------------------------------------------------------------ worktree
+    def _add_worktree(self):
+        if not self.client:
+            return
+        st = self.client.status()
+        base = os.path.dirname(self.client.workdir)
+        default = os.path.join(base, os.path.basename(self.client.workdir) + "-wt")
+        dlg = WorktreeAddDialog(self, default, st.branch if st.branch != "(detached)" else "")
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        path, branch, start = dlg.values()
+        if self._do(lambda: self.client.worktree_add(path, branch, start)) and \
+                QMessageBox.question(self, "워크트리", f"만든 워크트리를 열까요?\n{path}") == QMessageBox.Yes:
+            self.open_repo(path)
+
+    def _remove_worktree(self):
+        if not self.client:
+            return
+        wts = self.client.worktree_list()[1:]   # 첫 항목은 메인 작업 트리 — 제거 대상 아님
+        if not wts:
+            QMessageBox.information(self, "워크트리 제거", "제거할 추가 워크트리가 없습니다.")
+            return
+        labels = [f"{p}  [{b}]" for p, b, _h in wts]
+        choice, ok = QInputDialog.getItem(self, "워크트리 제거", "제거할 워크트리:", labels, 0, False)
+        if not ok:
+            return
+        path = wts[labels.index(choice)][0]
+        if QMessageBox.question(self, "워크트리 제거",
+                                f"워크트리 폴더를 삭제합니다(브랜치와 커밋은 남음):\n{path}") != QMessageBox.Yes:
+            return
+        try:
+            self.client.worktree_remove(path)
+        except GitError as e:
+            if QMessageBox.warning(self, "워크트리 제거",
+                                   f"{e}\n\n커밋 안 된 변경이 있을 수 있습니다. 강제로 제거할까요(변경 사라짐)?",
+                                   QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+            self._do(lambda: self.client.worktree_remove(path, force=True))
+            return
+        self.refresh()
+
+    def _prune_worktrees(self):
+        if not self.client:
+            return
+        try:
+            out = self.client.worktree_prune()
+        except GitError as e:
+            QMessageBox.critical(self, "워크트리 정리 실패", str(e))
+            return
+        QMessageBox.information(self, "워크트리 정리", out.strip() or "정리할 워크트리가 없습니다.")
+
+    # ------------------------------------------------------------ submodule
+    def _add_submodule(self):
+        if not self.client:
+            return
+        url, ok = QInputDialog.getText(self, "서브모듈 추가", "서브모듈 저장소 URL:")
+        if not ok or not url.strip():
+            return
+        name = re.sub(r"\.git$", "", re.split(r"[/:\\]", url.strip().rstrip("/"))[-1])
+        path, ok = QInputDialog.getText(self, "서브모듈 추가", "저장소 안 경로:", text=name)
+        if ok and path.strip():
+            self._do(lambda: self.client.submodule_add(url.strip(), path.strip()))
+
+    def _update_submodules(self):
+        if self.client:
+            self._do(self.client.submodule_update)
+
+    # ------------------------------------------------------------ settings
+    def _repo_settings(self):
+        if not self.client:
+            return
+        keys = [k for k, _l, _c in RepoSettingsDialog.FIELDS]
+        local = {k: self.client.config_get(k, "local") for k in keys}
+        glob = {k: self.client.config_get(k, "global") for k in keys}
+        dlg = RepoSettingsDialog(self, local, glob)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        def apply():
+            for k, v in dlg.values().items():
+                if v != local.get(k, ""):
+                    self.client.config_set(k, v, "local")
+        self._do(apply)
+
+    def _edit_git_config(self, scope: str):
+        if not self.client and scope == "local":
+            return
+        path = (self.client or GitClient(os.getcwd())).config_path(scope)
+        text = ""
+        if os.path.exists(path):
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        dlg = GitignoreDialog(self, text, f"Git 설정 편집 — {path}")
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(dlg.text())
+            self.refresh()
 
     def open_repo(self, path: str, silent=False, reorder: bool = True):
         try:
@@ -411,31 +637,124 @@ class MainWindow(QMainWindow):
         reorder=False(목록에서 이미 있는 항목을 클릭했을 때): 사용자가 클릭한
         자리 그대로 둔다 — 클릭할 때마다 제멋대로 맨 위로 튀어 오르면 안 된다.
         """
-        recents = self.settings.value("recent_repos", [])
-        if isinstance(recents, str):
-            recents = [recents]
+        recents = self._recent_repos()
         already_listed = any(os.path.normcase(r) == os.path.normcase(path) for r in recents)
         if reorder or not already_listed:
             recents = [r for r in recents if os.path.normcase(r) != os.path.normcase(path)]
             recents.insert(0, path)
-        recents = recents[:10]
+        recents = recents[:self.MAX_RECENT]
         self.settings.setValue("recent_repos", recents)
         self._populate_repo_list(recents, current=path)
 
+    MAX_RECENT = 30   # 그룹에 넣지 않은 최근 저장소 최대 개수
+
+    def _recent_repos(self) -> list:
+        recents = self.settings.value("recent_repos", []) or []
+        return [recents] if isinstance(recents, str) else list(recents)
+
+    def _repo_groups(self) -> dict:
+        """{그룹 이름: [경로, ...]} (순서 유지). QSettings 에는 JSON 문자열로 저장."""
+        try:
+            return json.loads(self.settings.value("repo_groups", "{}") or "{}")
+        except ValueError:
+            return {}
+
+    def _save_repo_groups(self, groups: dict):
+        self.settings.setValue("repo_groups", json.dumps(groups, ensure_ascii=False))
+        self._populate_repo_list(self._recent_repos(), current=self.client.workdir if self.client else "")
+
     def _populate_repo_list(self, recents, current: str):
+        """그룹에 안 넣은 최근 저장소를 먼저, 그 아래 그룹별 머리글(▼ 이름) + 소속 저장소."""
         self.repo_list.clear()
-        for path in recents:
+        groups = self._repo_groups()
+        grouped = {os.path.normcase(p) for paths in groups.values() for p in paths}
+
+        def add_repo(path, indent=""):
             color, tip, branch = self._repo_status_dot(path)
-            it = QListWidgetItem(self._repo_label(path, branch))
+            it = QListWidgetItem(indent + self._repo_label(path, branch))
             it.setData(Qt.UserRole, path)
             it.setIcon(self._dot_icon(color))
             it.setToolTip(f"{path}\n{tip}")
-            if os.path.normcase(path) == os.path.normcase(current):
+            if current and os.path.normcase(path) == os.path.normcase(current):
                 f = it.font()
                 f.setBold(True)
                 it.setFont(f)
                 it.setSelected(True)
             self.repo_list.addItem(it)
+
+        for path in recents:
+            if os.path.normcase(path) not in grouped:
+                add_repo(path)
+        for name, paths in groups.items():
+            head = QListWidgetItem(f"▼ {name}  ({len(paths)})")
+            head.setData(Qt.UserRole + 1, name)          # 그룹 머리글 표시(경로 없음)
+            head.setFlags(Qt.ItemIsEnabled)
+            f = head.font()
+            f.setBold(True)
+            head.setFont(f)
+            head.setForeground(QColor("#5c6bc0"))
+            self.repo_list.addItem(head)
+            for path in paths:
+                add_repo(path, "    ")
+
+    def _add_repo_group(self):
+        name, ok = QInputDialog.getText(self, "그룹 추가", "새 그룹 이름:")
+        name = name.strip()
+        if not ok or not name:
+            return
+        groups = self._repo_groups()
+        if name in groups:
+            QMessageBox.information(self, "그룹 추가", f"이미 있는 그룹입니다: {name}")
+            return
+        groups[name] = []
+        self._save_repo_groups(groups)
+        self.statusBar().showMessage(f"그룹 '{name}' 추가 — 저장소 우클릭 → 그룹으로 이동", 5000)
+
+    def _repo_list_menu(self, pos):
+        item = self.repo_list.itemAt(pos)
+        if item is None:
+            return
+        groups = self._repo_groups()
+        menu = QMenu(self)
+        group_name = item.data(Qt.UserRole + 1)
+        path = item.data(Qt.UserRole)
+        if group_name is not None:
+            def rename():
+                new, ok = QInputDialog.getText(self, "그룹 이름 변경", "새 이름:", text=group_name)
+                if ok and new.strip() and new.strip() not in groups:
+                    self._save_repo_groups({(new.strip() if k == group_name else k): v
+                                            for k, v in groups.items()})
+            menu.addAction("그룹 이름 변경…", rename)
+            menu.addAction("그룹 삭제(저장소는 목록에 남음)",
+                           lambda: self._save_repo_groups({k: v for k, v in groups.items() if k != group_name}))
+        elif path:
+            def move_to(target):
+                new = {k: [p for p in v if os.path.normcase(p) != os.path.normcase(path)]
+                       for k, v in groups.items()}
+                if target is not None:
+                    new[target].append(path)
+                    recents = self._recent_repos()   # 그룹에서 빠져도 다시 보이도록 최근 목록 유지
+                    if not any(os.path.normcase(r) == os.path.normcase(path) for r in recents):
+                        self.settings.setValue("recent_repos", [path] + recents)
+                else:
+                    self.settings.setValue("recent_repos", [path] + [
+                        r for r in self._recent_repos() if os.path.normcase(r) != os.path.normcase(path)])
+                self._save_repo_groups(new)
+            sub = menu.addMenu("그룹으로 이동")
+            for g in groups:
+                sub.addAction(g, lambda g=g: move_to(g))
+            if not groups:
+                sub.addAction("(그룹 없음 — 저장소 메뉴 → 그룹 추가)").setEnabled(False)
+            menu.addAction("그룹에서 빼기", lambda: move_to(None))
+            menu.addSeparator()
+
+            def forget():
+                self.settings.setValue("recent_repos", [
+                    r for r in self._recent_repos() if os.path.normcase(r) != os.path.normcase(path)])
+                self._save_repo_groups({k: [p for p in v if os.path.normcase(p) != os.path.normcase(path)]
+                                        for k, v in groups.items()})
+            menu.addAction("목록에서 제거(폴더는 그대로)", forget)
+        menu.exec(self.repo_list.viewport().mapToGlobal(pos))
 
     @staticmethod
     def _dot_icon(color: str) -> QIcon:
@@ -461,8 +780,9 @@ class MainWindow(QMainWindow):
         for i in range(self.repo_list.count()):
             it = self.repo_list.item(i)
             path = it.data(Qt.UserRole)
-            if os.path.normcase(path) == cur:
-                it.setText(self._repo_label(path, branch))
+            if path and os.path.normcase(path) == cur:
+                indent = it.text()[:len(it.text()) - len(it.text().lstrip())]
+                it.setText(indent + self._repo_label(path, branch))
 
     @staticmethod
     def _repo_status_dot(path: str) -> tuple:
@@ -602,7 +922,25 @@ class MainWindow(QMainWindow):
             for ref, subject in stashes:
                 it = QTreeWidgetItem(stash_root, [f"{ref}: {subject}"])
                 it.setData(0, Qt.UserRole, ("stash", ref))
-            for it in list(roots.values()) + [stash_root]:
+            extra = []
+            # 서브모듈/워크트리는 있을 때만 묶음을 보인다(더블클릭 = 그 폴더를 저장소로 열기)
+            subs = self.client.submodules() if self.client else []
+            if subs:
+                sub_root = QTreeWidgetItem(self.tree, ["서브모듈"])
+                extra.append(sub_root)
+                for path, state, sha in subs:
+                    it = QTreeWidgetItem(sub_root, [f"{path}  [{state}, {sha}]"])
+                    it.setData(0, Qt.UserRole, ("submodule", path))
+            wts = self.client.worktree_list() if self.client else []
+            if len(wts) > 1:
+                wt_root = QTreeWidgetItem(self.tree, ["워크트리"])
+                extra.append(wt_root)
+                for path, branch, _h in wts:
+                    here = os.path.normcase(path) == os.path.normcase(os.path.normpath(self.client.workdir))
+                    it = QTreeWidgetItem(wt_root, [f"{'● ' if here else ''}{os.path.basename(path)}  [{branch}]"])
+                    it.setToolTip(0, path)
+                    it.setData(0, Qt.UserRole, ("worktree", path))
+            for it in list(roots.values()) + [stash_root] + extra:
                 it.setExpanded(True)
         finally:
             self.tree.blockSignals(False)
@@ -817,8 +1155,9 @@ class MainWindow(QMainWindow):
         self._do(lambda: self.client.operation_abort(self._current_op))
 
     # ------------------------------------------------------------ network
-    def _async(self, fn, label):
-        """fn(on_progress=...) 을 백그라운드로 돌리며 진행 상황 창을 띄운다."""
+    def _async(self, fn, label, on_ok=None):
+        """fn(on_progress=...) 을 백그라운드로 돌리며 진행 상황 창을 띄운다.
+        on_ok: 성공했을 때 UI 스레드에서 이어서 할 일(예: 클론한 저장소 열기)."""
         self.status_label.setText(f"{label}…")
         dlg = ProgressDialog(self, label)
         dlg.show()
@@ -828,6 +1167,8 @@ class MainWindow(QMainWindow):
             dlg.close()
             self._progress_dlg = None
             self._async_done(ok, msg, label)
+            if ok and on_ok:
+                on_ok()
 
         run_async(self, fn, on_done=_done, on_progress=dlg.update_line)
 
@@ -871,6 +1212,34 @@ class MainWindow(QMainWindow):
                 return
             self._async(lambda on_progress=None: self.client.push(on_progress=on_progress), "Push")
 
+    def do_sync(self):
+        """Sync = Pull 후 Push 를 한 번에(백그라운드 한 작업으로)."""
+        if not self.client:
+            return
+        st = self.client.status()
+        if not st.upstream:
+            QMessageBox.information(self, "Sync", "업스트림이 없어 Sync 할 수 없습니다. 먼저 Push 로 업스트림을 정하세요.")
+            return
+        if QMessageBox.question(self, "Sync", f"Pull 후 Push 합니다. 계속할까요?\n({st.branch} ↔ {st.upstream})") != QMessageBox.Yes:
+            return
+
+        def run(on_progress=None):
+            out = self.client.pull(on_progress=on_progress)
+            return (out or "") + (self.client.push(on_progress=on_progress) or "")
+        self._async(run, "Sync")
+
+    def do_force_push(self):
+        if not self.client:
+            return
+        st = self.client.status()
+        if QMessageBox.warning(
+                self, "강제 Push",
+                f"원격 '{st.upstream or st.branch}' 을(를) 로컬 '{st.branch}' 로 덮어씁니다.\n"
+                "(--force-with-lease: 그 사이 다른 사람이 올린 커밋이 있으면 거부됨)\n\n계속할까요?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self._async(lambda on_progress=None: self.client.push(force=True, on_progress=on_progress), "강제 Push")
+
     def _manage_remotes(self):
         if not self.client:
             return
@@ -908,6 +1277,21 @@ class MainWindow(QMainWindow):
         kind, payload = data
         if kind == "ref":
             self._checkout_branch(payload.name, payload.kind)
+        elif kind == "submodule":
+            self._open_submodule(payload)
+        elif kind == "worktree":
+            self.open_repo(payload)
+
+    def _open_submodule(self, rel_path: str):
+        full = os.path.join(self.client.workdir, rel_path)
+        if not GitClient.find_repo(full) or os.path.normcase(GitClient.find_repo(full)) == \
+                os.path.normcase(self.client.workdir):
+            if QMessageBox.question(self, "서브모듈", f"'{rel_path}' 가 아직 초기화되지 않았습니다. "
+                                    "초기화/업데이트할까요?") != QMessageBox.Yes:
+                return
+            if not self._do(self.client.submodule_update):
+                return
+        self.open_repo(full)
 
     def _checkout_branch(self, name: str, kind: str):
         """브랜치 체크아웃 공용 핸들러(브랜치 트리 더블클릭/우클릭, 그래프 행 더블클릭).
@@ -982,6 +1366,12 @@ class MainWindow(QMainWindow):
             menu.addAction("적용(apply)", lambda: self._do(lambda: self.client.stash_apply(payload)))
             menu.addAction("적용 후 삭제(pop)", lambda: self._do(lambda: self.client.stash_apply(payload, pop=True)))
             menu.addAction("삭제(drop)", lambda: self._do(lambda: self.client.stash_drop(payload)))
+        elif kind == "submodule":
+            menu.addAction("서브모듈 열기", lambda: self._open_submodule(payload))
+            menu.addAction("모든 서브모듈 초기화/업데이트", self._update_submodules)
+        elif kind == "worktree":
+            menu.addAction("이 워크트리 열기", lambda: self.open_repo(payload))
+            menu.addAction("워크트리 제거…", self._remove_worktree)
         if not menu.isEmpty():
             menu.exec(self.tree.viewport().mapToGlobal(pos))
 

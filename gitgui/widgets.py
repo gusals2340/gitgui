@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import difflib
 import html
+import os
 import re
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
-from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPen, QPixmap,
+from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap,
                            QPolygonF, QTextBlockFormat, QTextCharFormat, QTextCursor)
 from PySide6.QtWidgets import (QComboBox, QDialog,
-                               QDialogButtonBox, QHBoxLayout, QInputDialog,
-                               QLabel, QLineEdit, QMenu, QMessageBox,
+                               QDialogButtonBox, QFileDialog, QFormLayout,
+                               QHBoxLayout, QInputDialog,
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton,
                                QRadioButton, QSplitter,
                                QStyle, QStyledItemDelegate,
@@ -82,7 +85,124 @@ def avatar_pixmap(name: str, size: int = 40) -> QPixmap:
     return pix
 
 
+def _arrow(p: QPainter, x: float, y1: float, y2: float, color: str, w: float = 4):
+    """(x, y1) 에서 (x, y2) 로 가는 굵은 화살표(머리는 y2 쪽)."""
+    p.setPen(QPen(QColor(color), w, Qt.SolidLine, Qt.RoundCap))
+    head = 6 if y2 > y1 else -6
+    p.drawLine(QPointF(x, y1), QPointF(x, y2 - head))
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    p.drawPolygon(QPolygonF([QPointF(x - 7, y2 - head), QPointF(x + 7, y2 - head), QPointF(x, y2 + head * 0.4)]))
+
+
+def _tray(p: QPainter, color: str = "#78909c"):
+    p.setPen(QPen(QColor(color), 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.setBrush(Qt.NoBrush)
+    p.drawPolyline(QPolygonF([QPointF(4, 21), QPointF(4, 29), QPointF(28, 29), QPointF(28, 21)]))
+
+
+def _page(p: QPainter, fill: str = "#eceff1"):
+    p.setPen(QPen(QColor("#78909c"), 1.5))
+    p.setBrush(QColor(fill))
+    p.drawRoundedRect(QRect(7, 3, 18, 25), 2, 2)
+
+
+def action_icon(kind: str, size: int = 32) -> QIcon:
+    """툴바 아이콘(외부 이미지 없이 직접 그림). 색으로 성격을 나누되 버튼 밑에 글자도 같이 쓴다.
+    pull/fetch=받기(초록/파랑 ↓), push=보내기(주황 ↑), sync=둘 다, stage=＋, unstage=－,
+    discard=되돌리기(빨강 ↺), stash_save/stash_apply=상자에 넣기/꺼내기."""
+    pix = QPixmap(32, 32)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    if kind == "pull":
+        _tray(p); _arrow(p, 16, 2, 22, "#2e7d32")
+    elif kind == "fetch":
+        _tray(p); _arrow(p, 16, 2, 22, "#1e88e5")
+    elif kind == "push":
+        _tray(p); _arrow(p, 16, 24, 3, "#ef6c00")
+    elif kind == "sync":
+        _tray(p); _arrow(p, 10, 2, 22, "#2e7d32", 3.5); _arrow(p, 22, 24, 3, "#ef6c00", 3.5)
+    elif kind in ("stage", "unstage", "discard"):
+        _page(p)
+        color = {"stage": "#2e7d32", "unstage": "#ef6c00", "discard": "#c62828"}[kind]
+        p.setPen(QPen(QColor(color), 4, Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        if kind == "stage":
+            p.drawLine(QPointF(16, 9), QPointF(16, 23)); p.drawLine(QPointF(9, 16), QPointF(23, 16))
+        elif kind == "unstage":
+            p.drawLine(QPointF(9, 16), QPointF(23, 16))
+        else:
+            p.drawArc(QRect(9, 9, 14, 14), 90 * 16, 270 * 16)
+            p.setPen(Qt.NoPen); p.setBrush(QColor(color))
+            p.drawPolygon(QPolygonF([QPointF(16, 5), QPointF(16, 13), QPointF(11, 9)]))
+    elif kind in ("stash_save", "stash_apply"):
+        p.setPen(QPen(QColor("#6d4c41"), 1.5))
+        p.setBrush(QColor("#d7ccc8"))
+        p.drawRect(QRect(5, 17, 22, 12))
+        if kind == "stash_save":
+            _arrow(p, 16, 1, 19, "#2e7d32")
+        else:
+            _arrow(p, 16, 19, 1, "#ef6c00")
+    elif kind == "open":
+        p.setPen(QPen(QColor("#f9a825").darker(130), 1.5))
+        p.setBrush(QColor("#fdd835"))
+        p.drawPolygon(QPolygonF([QPointF(3, 8), QPointF(12, 8), QPointF(15, 11), QPointF(29, 11),
+                                 QPointF(29, 27), QPointF(3, 27)]))
+    elif kind == "refresh":
+        p.setPen(QPen(QColor("#1e88e5"), 4, Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawArc(QRect(6, 6, 20, 20), 60 * 16, 300 * 16)
+        p.setPen(Qt.NoPen); p.setBrush(QColor("#1e88e5"))
+        p.drawPolygon(QPolygonF([QPointF(20, 2), QPointF(27, 9), QPointF(18, 11)]))
+    p.end()
+    if size != 32:
+        pix = pix.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    return QIcon(pix)
+
+
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)")
+_HUNK_FULL_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$")
+
+
+def build_partial_patch(file_header: str, raw: list, selected: set, reverse: bool):
+    """헝크 하나(raw[0]=@@ 머리글)에서 selected(raw 인덱스)에 든 '-'/'+' 줄만 남긴 패치.
+
+    git apply 방향 기준으로 '선택 안 한 줄'을 중립으로 만든다(git-gui 와 같은 방식):
+    - 정방향(스테이지): 선택 안 한 '-' 는 문맥(' ')으로, 선택 안 한 '+' 는 버림
+    - 역방향(-R: 언스테이지/되돌리기): 선택 안 한 '+' 는 문맥으로, 선택 안 한 '-' 는 버림
+    바뀐 줄이 하나도 없으면 None.
+    """
+    m = _HUNK_FULL_RE.match(raw[0])
+    if not m:
+        return None
+    out, old, new, changed, prev_kept = [], 0, 0, False, True
+    for i, line in enumerate(raw[1:], start=1):
+        tag = line[:1]
+        if tag == "\\":                       # "\ No newline at end of file" 은 앞 줄을 따라감
+            if prev_kept:
+                out.append(line)
+            continue
+        if tag == "+":
+            if i in selected:
+                out.append(line); new += 1; changed = True; prev_kept = True
+            elif reverse:
+                out.append(" " + line[1:]); old += 1; new += 1; prev_kept = True
+            else:
+                prev_kept = False
+        elif tag == "-":
+            if i in selected:
+                out.append(line); old += 1; changed = True; prev_kept = True
+            elif reverse:
+                prev_kept = False
+            else:
+                out.append(" " + line[1:]); old += 1; new += 1; prev_kept = True
+        else:
+            out.append(line); old += 1; new += 1; prev_kept = True
+    if not changed:
+        return None
+    head = f"@@ -{m.group(1)},{old} +{m.group(2)},{new} @@{m.group(3)}"
+    return file_header + "\n" + head + "\n" + "\n".join(out) + "\n"
 
 
 def _mk_fmt(bg, fg):
@@ -127,6 +247,7 @@ class _DiffPane(QPlainTextEdit):
         self._nav_highlight = None   # (start_row, end_row) — 테두리로 감싸 강조할 범위
         self._hunks: list = []       # [(start_row, end_row, ndel, nadd, patch), ...]
         self._interactive = interactive
+        self._side = "L"             # "L"=왼쪽(이전, '-' 줄) / "R"=오른쪽(이후, '+' 줄)
         self._ctx_path = None
         self._ctx_staged = False
         self.on_hunk_action = None   # Callable[[str, str, str], None] (action, path, patch)
@@ -189,15 +310,41 @@ class _DiffPane(QPlainTextEdit):
         if hunk is None:
             return
         patch = hunk[4]
+        # 줄 단위: 드래그로 고른 줄들(선택이 없으면 우클릭한 줄)을 이 패널 쪽 줄('-'=왼쪽,
+        # '+'=오른쪽)에 대응시켜 그 줄만 담은 패치를 만든다.
+        cur = self.textCursor()
+        if cur.hasSelection():
+            doc = self.document()
+            a = doc.findBlock(cur.selectionStart()).blockNumber()
+            b = doc.findBlock(cur.selectionEnd()).blockNumber()
+            rows = range(min(a, b), max(a, b) + 1)
+        else:
+            rows = [row]
+        rowmap = hunk[7] if self._side == "L" else hunk[8]
+        picked = {rowmap[r] for r in rows if r in rowmap}
+
+        def lines_patch(reverse):
+            return build_partial_patch(hunk[5], hunk[6], picked, reverse) if picked else None
+
         menu = QMenu(self)
+        n = len(picked)
         if self._ctx_staged:
             menu.addAction("이 헝크 언스테이지",
                            lambda: self.on_hunk_action("unstage", self._ctx_path, patch))
+            if n:
+                menu.addAction(f"선택한 줄만 언스테이지 ({n}줄)",
+                               lambda: self.on_hunk_action("unstage", self._ctx_path, lines_patch(True)))
         else:
             menu.addAction("이 헝크 스테이지",
                            lambda: self.on_hunk_action("stage", self._ctx_path, patch))
             menu.addAction("이 헝크 되돌리기",
                            lambda: self.on_hunk_action("discard", self._ctx_path, patch))
+            if n:
+                menu.addSeparator()
+                menu.addAction(f"선택한 줄만 스테이지 ({n}줄)",
+                               lambda: self.on_hunk_action("stage", self._ctx_path, lines_patch(False)))
+                menu.addAction(f"선택한 줄만 되돌리기 ({n}줄)",
+                               lambda: self.on_hunk_action("discard", self._ctx_path, lines_patch(True)))
         menu.exec(self.viewport().mapToGlobal(pos))
 
     def paintEvent(self, event):
@@ -307,6 +454,7 @@ class SideBySideDiffView(QWidget):
         lay.setSpacing(1)
         self.left = _DiffPane(self, interactive=interactive)
         self.right = _DiffPane(self, interactive=interactive)
+        self.right._side = "R"
         self._connector = _DiffConnector(self.left, self.right)
         lay.addWidget(self.left)
         lay.addWidget(self._connector)
@@ -418,11 +566,16 @@ class SideBySideDiffView(QWidget):
         lnum, rnum = [], []   # 줄마다 실제 파일 줄 번호(머리글/빈 채움 줄은 None)
         old_no = new_no = 0
         dels, adds = [], []
+        dels_idx, adds_idx = [], []   # 각 '-'/'+' 줄이 cur_hunk_raw 의 몇 번째인지(줄 단위 스테이징용)
         groups = []     # [(start_row, ndels, nadds), ...] — 연속 변경 묶음(삭제만/추가만/교체, 커넥터·줄 배경용)
-        hunks = []      # [(start_row, end_row, ndel, nadd, patch), ...] — 헝크(@@) 단위(이동/강조/우클릭용)
+        # [(start_row, end_row, ndel, nadd, patch, file_header, raw_lines, lmap, rmap), ...]
+        # — 헝크(@@) 단위(이동/강조/우클릭용). lmap/rmap: 화면 행 -> raw_lines 인덱스.
+        hunks = []
         header_lines: list = []   # 첫 헝크 전까지의 "diff --git"/"---"/"+++" 등 — 단일 파일 diff 가정
         cur_hunk_start = None
         cur_hunk_raw: list = []
+        cur_lmap: dict = {}
+        cur_rmap: dict = {}
 
         def flush():
             nonlocal old_no, new_no
@@ -432,6 +585,10 @@ class SideBySideDiffView(QWidget):
             for i in range(n):
                 d = dels[i] if i < len(dels) else ""
                 a = adds[i] if i < len(adds) else ""
+                if d and dels_idx[i] is not None:
+                    cur_lmap[len(left)] = dels_idx[i]
+                if a and adds_idx[i] is not None:
+                    cur_rmap[len(right)] = adds_idx[i]
                 left.append(d)
                 right.append(a)
                 lnum.append(old_no + i if d else None)
@@ -446,9 +603,11 @@ class SideBySideDiffView(QWidget):
             new_no += len(adds)
             dels.clear()
             adds.clear()
+            dels_idx.clear()
+            adds_idx.clear()
 
         def close_hunk(end_row):
-            nonlocal cur_hunk_start, cur_hunk_raw
+            nonlocal cur_hunk_start, cur_hunk_raw, cur_lmap, cur_rmap
             if cur_hunk_start is None:
                 return
             s = cur_hunk_start
@@ -461,9 +620,11 @@ class SideBySideDiffView(QWidget):
             if nadd:
                 right[s] = right[s] + f"   (+{nadd})"
             patch = "\n".join(header_lines) + "\n" + "\n".join(cur_hunk_raw) + "\n"
-            hunks.append((s, end_row, ndel, nadd, patch))
+            hunks.append((s, end_row, ndel, nadd, patch, "\n".join(header_lines),
+                          list(cur_hunk_raw), cur_lmap, cur_rmap))
             cur_hunk_start = None
             cur_hunk_raw = []
+            cur_lmap, cur_rmap = {}, {}
 
         lines = text.split("\n")
         if lines and lines[-1] == "":
@@ -489,10 +650,12 @@ class SideBySideDiffView(QWidget):
                 left.append(line); lfmt.append(fmt_hunk); lnum.append(None)
                 right.append(line); rfmt.append(fmt_hunk); rnum.append(None)
             elif line.startswith("-"):
+                dels_idx.append(len(cur_hunk_raw) if cur_hunk_start is not None else None)
                 if cur_hunk_start is not None:
                     cur_hunk_raw.append(line)
                 dels.append(line)
             elif line.startswith("+"):
+                adds_idx.append(len(cur_hunk_raw) if cur_hunk_start is not None else None)
                 if cur_hunk_start is not None:
                     cur_hunk_raw.append(line)
                 adds.append(line)
@@ -751,11 +914,11 @@ class ProgressDialog(QDialog):
 
 
 class GitignoreDialog(QDialog):
-    """저장소 루트의 .gitignore 를 직접 편집하는 창."""
+    """텍스트 파일 하나를 직접 편집하는 창(.gitignore, git config 파일 등)."""
 
-    def __init__(self, parent, text: str):
+    def __init__(self, parent, text: str, title: str = ".gitignore 편집"):
         super().__init__(parent)
-        self.setWindowTitle(".gitignore 편집")
+        self.setWindowTitle(title)
         self.resize(700, 500)
         lay = QVBoxLayout(self)
         self.editor = QPlainTextEdit(self)
@@ -774,6 +937,153 @@ class GitignoreDialog(QDialog):
 
     def text(self) -> str:
         return self.editor.toPlainText()
+
+
+def _ok_cancel(dlg: QDialog, lay) -> QDialogButtonBox:
+    buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    buttons.accepted.connect(dlg.accept)
+    buttons.rejected.connect(dlg.reject)
+    lay.addWidget(buttons)
+    return buttons
+
+
+def _path_row(parent, edit: QLineEdit, caption: str) -> QHBoxLayout:
+    """경로 입력칸 + "찾아보기…" 버튼."""
+    row = QHBoxLayout()
+    row.addWidget(edit, 1)
+    btn = QPushButton("찾아보기…")
+    btn.clicked.connect(lambda: (lambda d: d and edit.setText(d))(
+        QFileDialog.getExistingDirectory(parent, caption, edit.text())))
+    row.addWidget(btn)
+    return row
+
+
+class CheckListDialog(QDialog):
+    """체크박스 목록에서 여러 개 고르는 창(저장소 찾기 결과 등)."""
+
+    def __init__(self, parent, title: str, label: str, items: list, checked: bool = True):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(600, 420)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(label))
+        self.list = QListWidget()
+        for text in items:
+            it = QListWidgetItem(text)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+            self.list.addItem(it)
+        lay.addWidget(self.list)
+        _ok_cancel(self, lay)
+
+    def checked_items(self) -> list:
+        return [self.list.item(i).text() for i in range(self.list.count())
+                if self.list.item(i).checkState() == Qt.Checked]
+
+
+class CloneDialog(QDialog):
+    def __init__(self, parent, default_dir: str):
+        super().__init__(parent)
+        self.setWindowTitle("저장소 클론")
+        self.setMinimumWidth(560)
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        self.url_edit = QLineEdit()
+        self.url_edit.setPlaceholderText("https://… 또는 git@…:…/….git")
+        self.dir_edit = QLineEdit(default_dir)
+        self.name_edit = QLineEdit()
+        self.name_edit.setPlaceholderText("비우면 URL 의 저장소 이름")
+        form.addRow("원격 URL:", self.url_edit)
+        form.addRow("저장할 상위 폴더:", _path_row(self, self.dir_edit, "클론할 상위 폴더"))
+        form.addRow("폴더 이름:", self.name_edit)
+        lay.addLayout(form)
+        self._buttons = _ok_cancel(self, lay)
+        self.url_edit.textChanged.connect(self._update)
+        self._update()
+
+    def _update(self):
+        self._buttons.button(QDialogButtonBox.Ok).setEnabled(bool(self.url_edit.text().strip()))
+
+    def dest(self) -> str:
+        url = self.url_edit.text().strip().rstrip("/")
+        name = self.name_edit.text().strip() or re.sub(r"\.git$", "", re.split(r"[/:\\]", url)[-1])
+        return os.path.join(self.dir_edit.text().strip(), name)
+
+
+class WorktreeAddDialog(QDialog):
+    def __init__(self, parent, default_dir: str, current_branch: str):
+        super().__init__(parent)
+        self.setWindowTitle("워크트리 추가")
+        self.setMinimumWidth(560)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("같은 저장소를 다른 폴더에 다른 브랜치로 동시에 체크아웃합니다."))
+        form = QFormLayout()
+        self.path_edit = QLineEdit(default_dir)
+        self.branch_edit = QLineEdit()
+        self.branch_edit.setPlaceholderText("새로 만들 브랜치 이름(비우면 시작 위치를 그대로 체크아웃)")
+        self.start_edit = QLineEdit(current_branch)
+        self.start_edit.setPlaceholderText("시작 위치(브랜치/커밋), 비우면 HEAD")
+        form.addRow("워크트리 폴더:", _path_row(self, self.path_edit, "워크트리 폴더"))
+        form.addRow("새 브랜치:", self.branch_edit)
+        form.addRow("시작 위치:", self.start_edit)
+        lay.addLayout(form)
+        self._buttons = _ok_cancel(self, lay)
+        self.path_edit.textChanged.connect(self._update)
+        self._update()
+
+    def _update(self):
+        self._buttons.button(QDialogButtonBox.Ok).setEnabled(bool(self.path_edit.text().strip()))
+
+    def values(self) -> tuple:
+        return (self.path_edit.text().strip(), self.branch_edit.text().strip(),
+                self.start_edit.text().strip())
+
+
+class RepoSettingsDialog(QDialog):
+    """저장소별 git 설정(로컬 config). 빈 값/"(설정 안 함)"은 해당 키를 지운다(전역 값 사용)."""
+
+    FIELDS = [
+        ("user.name", "작성자 이름", None),
+        ("user.email", "작성자 이메일", None),
+        ("pull.rebase", "Pull 방식", ["(설정 안 함)", "false", "true"]),
+        ("core.autocrlf", "줄바꿈 변환(autocrlf)", ["(설정 안 함)", "true", "input", "false"]),
+        ("fetch.prune", "Fetch 시 사라진 원격 브랜치 정리", ["(설정 안 함)", "true", "false"]),
+        ("push.autoSetupRemote", "Push 때 업스트림 자동 설정", ["(설정 안 함)", "true", "false"]),
+    ]
+
+    def __init__(self, parent, values: dict, globals_: dict):
+        super().__init__(parent)
+        self.setWindowTitle("저장소 설정")
+        self.setMinimumWidth(520)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("이 저장소에만 적용됩니다(.git/config). 비우면 전역 설정을 따릅니다."))
+        form = QFormLayout()
+        self._widgets = {}
+        for key, label, choices in self.FIELDS:
+            hint = globals_.get(key, "")
+            if choices is None:
+                w = QLineEdit(values.get(key, ""))
+                w.setPlaceholderText(f"전역: {hint}" if hint else "(전역 값 없음)")
+            else:
+                w = QComboBox()
+                w.addItems(choices)
+                cur = values.get(key, "")
+                w.setCurrentIndex(choices.index(cur) if cur in choices else 0)
+                if hint:
+                    w.setToolTip(f"전역 값: {hint}")
+            self._widgets[key] = w
+            form.addRow(f"{label}:", w)
+        lay.addLayout(form)
+        _ok_cancel(self, lay)
+
+    def values(self) -> dict:
+        out = {}
+        for key, w in self._widgets.items():
+            if isinstance(w, QLineEdit):
+                out[key] = w.text().strip()
+            else:
+                out[key] = "" if w.currentIndex() == 0 else w.currentText()
+        return out
 
 
 class InteractiveRebaseDialog(QDialog):
@@ -1061,17 +1371,29 @@ class GraphDelegate(QStyledItemDelegate):
             painter.drawLine(x, r.top(), x, r.bottom())
 
         nx = lane_x(commit.lane)
+        def link(x1, y1, x2, y2):
+            # 레인이 다르면 위/아래로 수직 접선을 가진 S자 곡선으로 잇는다
+            # (갈라지고 합쳐지는 지점이 꺾인 직선보다 부드럽게 보이게).
+            if abs(x1 - x2) < 0.5:
+                painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+                return
+            ym = (y1 + y2) / 2
+            path = QPainterPath(QPointF(x1, y1))
+            path.cubicTo(QPointF(x1, ym), QPointF(x2, ym), QPointF(x2, y2))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawPath(path)
+
         # 위쪽(자식)에서 들어오는 선
         for col in commit.child_lanes:
             painter.setPen(QPen(color(col), 2))
-            painter.drawLine(lane_x(col), r.top(), nx, midy)
+            link(lane_x(col), r.top(), nx, midy)
         # 노드 위 절반(자식 방향으로 이어지는 세로선)
         painter.setPen(QPen(color(commit.lane), 2))
-        painter.drawLine(nx, r.top(), nx, midy)
+        painter.drawLine(QPointF(nx, r.top()), QPointF(nx, midy))
         # 아래쪽(부모)으로 나가는 선
         for col in commit.parent_lanes:
             painter.setPen(QPen(color(col), 2))
-            painter.drawLine(nx, midy, lane_x(col), r.bottom())
+            link(nx, midy, lane_x(col), r.bottom())
 
         # 노드
         painter.setPen(QPen(color(commit.lane).darker(130), 1))
