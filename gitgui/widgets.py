@@ -5,14 +5,14 @@ from __future__ import annotations
 import difflib
 import re
 
-from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPen, QPixmap,
-                           QTextCharFormat, QTextCursor)
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog,
+                           QPolygonF, QTextCharFormat, QTextCursor)
+from PySide6.QtWidgets import (QComboBox, QDialog,
                                QDialogButtonBox, QHBoxLayout, QInputDialog,
                                QLabel, QMenu, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QSplitter,
-                               QStackedWidget, QStyle, QStyledItemDelegate,
+                               QStyle, QStyledItemDelegate,
                                QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
@@ -80,25 +80,21 @@ def avatar_pixmap(name: str, size: int = 40) -> QPixmap:
     return pix
 
 
-class _LineNumberArea(QWidget):
-    """DiffView 왼쪽에 붙는 줄 번호 거터."""
-
-    def __init__(self, editor):
-        super().__init__(editor)
-        self.editor = editor
-
-    def sizeHint(self):
-        return QSize(self.editor._line_number_area_width(), 0)
-
-    def paintEvent(self, event):
-        self.editor._paint_line_numbers(event)
+def _mk_fmt(bg, fg):
+    fmt = QTextCharFormat()
+    if bg:
+        fmt.setBackground(QColor(bg))
+    if fg:
+        fmt.setForeground(QColor(fg))
+    return fmt
 
 
-class DiffView(QPlainTextEdit):
-    """+/- 라인에 색을 입힌 통합 diff 뷰어(읽기 전용), 왼쪽에 줄 번호 표시.
+class _DiffPane(QPlainTextEdit):
+    """나란히 보기의 한쪽 컬럼(읽기 전용).
 
-    interactive=True 이면 헝크(@@ 블록) 위에서 우클릭해
-    스테이지/언스테이지/되돌리기를 헝크 단위로 할 수 있다.
+    interactive=True 면 헝크 위에서 우클릭해 스테이지/언스테이지/되돌리기를
+    할 수 있다(작업 트리 파일에서만 사용, 커밋 히스토리 diff 는 읽기 전용).
+    goto_next_hunk/goto_prev_hunk 로 이동한 헝크는 테두리로 감싸 강조한다.
     """
 
     def __init__(self, parent=None, interactive: bool = False):
@@ -109,157 +105,34 @@ class DiffView(QPlainTextEdit):
         f.setStyleHint(QFont.Monospace)
         f.setPointSize(10)
         self.setFont(f)
-        self._fmt_add = self._mk("#e6ffed", "#22863a")
-        self._fmt_del = self._mk("#ffeef0", "#b31d28")
-        self._fmt_hunk = self._mk("#f1f8ff", "#005cc5")
-        self._fmt_meta = self._mk(None, "#6a737d")
-
+        self._nav_highlight = None   # (start_row, end_row) — 테두리로 감싸 강조할 범위
+        self._hunks: list = []       # [(start_row, end_row, ndel, nadd, patch), ...]
         self._interactive = interactive
         self._ctx_path = None
         self._ctx_staged = False
-        self._header = ""
-        self._hunk_spans: list = []   # [(start_block, end_block, hunk_text), ...]
-        self._nav_hunks: list = []    # [(start_block, end_block), ...] — 다음/이전 변경 이동용(파일 여러 개 섞여도 동작)
-        self._nav_index = -1
-        self._nav_highlight = None    # (start_block_no, end_block_no) — 테두리로 감싸 강조할 범위
-        self.on_hunk_action = None    # Callable[[str, str, str], None] (action, path, patch)
+        self.on_hunk_action = None   # Callable[[str, str, str], None] (action, path, patch)
         if interactive:
             self.setContextMenuPolicy(Qt.CustomContextMenu)
             self.customContextMenuRequested.connect(self._show_hunk_menu)
 
-        self._line_number_area = _LineNumberArea(self)
-        self.blockCountChanged.connect(lambda _: self._update_line_number_area_width())
-        self.updateRequest.connect(self._update_line_number_area)
-        self._update_line_number_area_width()
-
-    # ------------------------------------------------------ 줄 번호 거터
-    def _line_number_area_width(self) -> int:
-        digits = len(str(max(1, self.blockCount())))
-        return 8 + self.fontMetrics().horizontalAdvance("9") * digits
-
-    def _update_line_number_area_width(self):
-        self.setViewportMargins(self._line_number_area_width(), 0, 0, 0)
-
-    def _update_line_number_area(self, rect, dy):
-        if dy:
-            self._line_number_area.scroll(0, dy)
+    def _show_hunk_menu(self, pos):
+        if not self._hunks or not self.on_hunk_action:
+            return
+        row = self.cursorForPosition(pos).blockNumber()
+        hunk = next((h for h in self._hunks if h[0] <= row <= h[1]), None)
+        if hunk is None:
+            return
+        patch = hunk[4]
+        menu = QMenu(self)
+        if self._ctx_staged:
+            menu.addAction("이 헝크 언스테이지",
+                           lambda: self.on_hunk_action("unstage", self._ctx_path, patch))
         else:
-            self._line_number_area.update(0, rect.y(), self._line_number_area.width(), rect.height())
-        if rect.contains(self.viewport().rect()):
-            self._update_line_number_area_width()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        cr = self.contentsRect()
-        self._line_number_area.setGeometry(
-            QRect(cr.left(), cr.top(), self._line_number_area_width(), cr.height()))
-
-    def _paint_line_numbers(self, event):
-        painter = QPainter(self._line_number_area)
-        painter.fillRect(event.rect(), QColor("#f0f1f2"))
-        block = self.firstVisibleBlock()
-        block_number = block.blockNumber()
-        top = int(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
-        bottom = top + int(self.blockBoundingRect(block).height())
-        painter.setPen(QColor("#9aa0a6"))
-        while block.isValid() and top <= event.rect().bottom():
-            if block.isVisible() and bottom >= event.rect().top():
-                painter.drawText(0, top, self._line_number_area.width() - 4,
-                                 self.fontMetrics().height(), Qt.AlignRight, str(block_number + 1))
-            block = block.next()
-            top = bottom
-            bottom = top + int(self.blockBoundingRect(block).height())
-            block_number += 1
-
-    @staticmethod
-    def _mk(bg, fg):
-        fmt = QTextCharFormat()
-        if bg:
-            fmt.setBackground(QColor(bg))
-        if fg:
-            fmt.setForeground(QColor(fg))
-        return fmt
-
-    def show_text(self, text: str, path: str = None, staged: bool = False):
-        self.clear()
-        self._ctx_path, self._ctx_staged = path, staged
-        self._header, self._hunk_spans, self._nav_hunks, self._nav_index = "", [], [], -1
-        self._nav_highlight = None
-        if not text:
-            self.setPlainText("(변경 없음)")
-            return
-        self.setPlainText(text)
-
-        lines = text.split("\n")
-        if lines and lines[-1] == "":
-            lines = lines[:-1]
-        if self._interactive and path and lines and lines[0].startswith("diff --git"):
-            first = next((i for i, l in enumerate(lines) if l.startswith("@@")), None)
-            if first is not None:
-                self._header = "\n".join(lines[:first]) + "\n"
-                start = first
-                for i in range(first + 1, len(lines) + 1):
-                    if i == len(lines) or lines[i].startswith("@@"):
-                        self._hunk_spans.append((start, i - 1, "\n".join(lines[start:i]) + "\n"))
-                        start = i
-
-        # 다음/이전 변경 이동용 헝크 경계 — 파일 여러 개가 섞인 diff(커밋 전체 diff)도 지원.
-        # 헝크(@@)부터 다음 헝크나 다음 파일 헤더(diff --git) 직전까지를 한 구간으로 본다.
-        starts = [i for i, l in enumerate(lines) if l.startswith("@@")]
-        for idx, s in enumerate(starts):
-            end = starts[idx + 1] - 1 if idx + 1 < len(starts) else len(lines) - 1
-            for j in range(s + 1, end + 1):
-                if lines[j].startswith("diff --git"):
-                    end = j - 1
-                    break
-            self._nav_hunks.append((s, end))
-
-        cur = self.textCursor()
-        block = self.document().firstBlock()
-        while block.isValid():
-            line = block.text()
-            fmt = None
-            if line.startswith("@@"):
-                fmt = self._fmt_hunk
-            elif line.startswith(("+++", "---", "diff ", "index ", "new file", "deleted file",
-                                  "similarity ", "rename ", "old mode", "new mode")):
-                fmt = self._fmt_meta
-            elif line.startswith("+"):
-                fmt = self._fmt_add
-            elif line.startswith("-"):
-                fmt = self._fmt_del
-            if fmt is not None:
-                cur.setPosition(block.position())
-                cur.setPosition(block.position() + block.length() - 1, QTextCursor.KeepAnchor)
-                cur.setCharFormat(fmt)
-            block = block.next()
-        self.moveCursor(QTextCursor.Start)
-
-    # ------------------------------------------------- 이전/다음 변경으로 이동
-    def goto_next_hunk(self):
-        self._goto_hunk(1)
-
-    def goto_prev_hunk(self):
-        self._goto_hunk(-1)
-
-    def _goto_hunk(self, direction: int):
-        if not self._nav_hunks:
-            return
-        self._nav_index = (self._nav_index + direction) % len(self._nav_hunks)
-        start_block, end_block = self._nav_hunks[self._nav_index]
-        start = self.document().findBlockByNumber(start_block)
-        end = self.document().findBlockByNumber(end_block)
-        if not start.isValid():
-            return
-        # 캐럿은 헝크 맨 앞(칸 0)에만 둔다 — 범위 전체를 실제 선택(selection)으로
-        # 잡으면 Qt 가 선택 끝(긴 줄의 맨 오른쪽일 수 있음)을 보여주려고 가로
-        # 스크롤을 제멋대로 옆으로 끌고 간다("스크롤이 옆으로 드래그되면 안 돼" 버그).
-        # 강조 표시는 실제 선택이 아니라 ExtraSelection 배경색으로만 한다.
-        self.setTextCursor(QTextCursor(start))
-        self.centerCursor()
-        self.horizontalScrollBar().setValue(0)
-        self._nav_highlight = (start_block, end_block)
-        self.viewport().update()
+            menu.addAction("이 헝크 스테이지",
+                           lambda: self.on_hunk_action("stage", self._ctx_path, patch))
+            menu.addAction("이 헝크 되돌리기",
+                           lambda: self.on_hunk_action("discard", self._ctx_path, patch))
+        menu.exec(self.viewport().mapToGlobal(pos))
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -283,55 +156,82 @@ class DiffView(QPlainTextEdit):
         painter.setPen(QPen(QColor("#e65100"), pen_w))  # 두껍고 진한 주황 테두리
         painter.drawRoundedRect(rect, 5, 5)
 
-    def _show_hunk_menu(self, pos):
-        if not self._hunk_spans or not self.on_hunk_action:
-            return
-        block_no = self.cursorForPosition(pos).blockNumber()
-        hunk = next((t for s, e, t in self._hunk_spans if s <= block_no <= e), None)
-        if hunk is None:
-            return
-        patch = self._header + hunk
-        menu = QMenu(self)
-        if self._ctx_staged:
-            menu.addAction("이 헝크 언스테이지",
-                           lambda: self.on_hunk_action("unstage", self._ctx_path, patch))
-        else:
-            menu.addAction("이 헝크 스테이지",
-                           lambda: self.on_hunk_action("stage", self._ctx_path, patch))
-            menu.addAction("이 헝크 되돌리기",
-                           lambda: self.on_hunk_action("discard", self._ctx_path, patch))
-        menu.exec(self.viewport().mapToGlobal(pos))
 
+class _DiffConnector(QWidget):
+    """나란히 보기에서 좌/우 패널 사이, 지워진 줄 묶음과 추가된 줄 묶음을
+    사다리꼴 선으로 이어주는 좁은 가운데 영역. 두 묶음의 줄 수가 다르면
+    위/아래가 비스듬히 이어져 "이 블록이 저 블록으로 바뀌었다"가 한눈에
+    보인다(참고로 보여준 커넥터 화살표 diff 뷰와 같은 방식)."""
 
-class _DiffPane(QPlainTextEdit):
-    """나란히 보기의 한쪽 컬럼(읽기 전용)."""
-
-    def __init__(self, parent=None):
+    def __init__(self, left: QPlainTextEdit, right: QPlainTextEdit, parent=None):
         super().__init__(parent)
-        self.setReadOnly(True)
-        self.setLineWrapMode(QPlainTextEdit.NoWrap)
-        f = QFont("Consolas")
-        f.setStyleHint(QFont.Monospace)
-        f.setPointSize(10)
-        self.setFont(f)
+        self._left = left
+        self._right = right
+        self._groups: list = []
+        self.setFixedWidth(26)
+        left.verticalScrollBar().valueChanged.connect(lambda _v: self.update())
+        right.verticalScrollBar().valueChanged.connect(lambda _v: self.update())
+
+    def set_groups(self, groups: list):
+        self._groups = groups
+        self.update()
+
+    def _row_y(self, pane: QPlainTextEdit, line_no: int, bottom: bool) -> int:
+        block = pane.document().findBlockByNumber(line_no)
+        if not block.isValid():
+            return 0
+        geo = pane.blockBoundingGeometry(block).translated(pane.contentOffset())
+        y = int(geo.bottom() if bottom else geo.top())
+        # 패널과 가운데 커넥터가 서로 형제 위젯이라 좌표계가 달라서,
+        # 전역 좌표를 거쳐 이쪽 좌표로 옮긴다.
+        return self.mapFromGlobal(pane.viewport().mapToGlobal(QPoint(0, y))).y()
+
+    def paintEvent(self, event):
+        if not self._groups:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setBrush(QColor(255, 152, 0, 45))
+        painter.setPen(QPen(QColor("#e65100"), 1))
+        w = self.width()
+        h = self.height()
+        for start, ndels, nadds in self._groups:
+            lt = self._row_y(self._left, start, bottom=False)
+            lb = self._row_y(self._left, start + ndels - 1, bottom=True)
+            rt = self._row_y(self._right, start, bottom=False)
+            rb = self._row_y(self._right, start + nadds - 1, bottom=True)
+            if max(lt, lb, rt, rb) < 0 or min(lt, lb, rt, rb) > h:
+                continue   # 화면 밖이면 그리지 않음
+            poly = QPolygonF([
+                QPointF(0, lt), QPointF(w, rt), QPointF(w, rb), QPointF(0, lb),
+            ])
+            painter.drawPolygon(poly)
 
 
 class SideBySideDiffView(QWidget):
     """unified diff 텍스트를 좌(이전)/우(이후) 두 컬럼으로 나눠 보여준다.
+    항상 이 모습이 기본이자 유일한 모습이다 — 통합(한 칼럼) 보기로 되돌리는
+    토글은 없다.
 
     같은 헝크 안에서 연속된 '-' 줄들과 연속된 '+' 줄들을 줄 단위로 나란히
     짝지어 배치한다(개수가 다르면 짧은 쪽을 빈 줄로 채움) — diff-to-side-by-side
     변환의 표준적인 방식으로, 완벽한 줄 단위 정렬은 아니지만 리뷰용으로 충분하다.
+    가운데 _DiffConnector 가 지워진/추가된 줄 묶음을 선으로 이어 보여주고,
+    각 헝크 머리글 줄에 그 헝크의 -N/+M 줄 수를 붙여 보여준다.
+    goto_next_hunk()/goto_prev_hunk() 로 헝크 단위로 이동하며 양쪽 패널을
+    함께 테두리로 강조한다. interactive=True 면 헝크 우클릭 메뉴도 된다.
     """
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, interactive: bool = False):
         super().__init__(parent)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(1)
-        self.left = _DiffPane(self)
-        self.right = _DiffPane(self)
+        self.left = _DiffPane(self, interactive=interactive)
+        self.right = _DiffPane(self, interactive=interactive)
+        self._connector = _DiffConnector(self.left, self.right)
         lay.addWidget(self.left)
+        lay.addWidget(self._connector)
         lay.addWidget(self.right)
 
         self._syncing = False
@@ -340,6 +240,18 @@ class SideBySideDiffView(QWidget):
         self.right.verticalScrollBar().valueChanged.connect(
             lambda v: self._sync(self.left, v))
 
+        self._hunks: list = []   # [(start_row, end_row, ndel, nadd, patch), ...]
+        self._nav_index = -1
+
+    @property
+    def on_hunk_action(self):
+        return self.left.on_hunk_action
+
+    @on_hunk_action.setter
+    def on_hunk_action(self, fn):
+        self.left.on_hunk_action = fn
+        self.right.on_hunk_action = fn
+
     def _sync(self, other, value):
         if self._syncing:
             return
@@ -347,10 +259,18 @@ class SideBySideDiffView(QWidget):
         other.verticalScrollBar().setValue(value)
         self._syncing = False
 
-    def show_text(self, text: str):
-        left_lines, right_lines, lfmt, rfmt = self._split(text or "")
+    def show_text(self, text: str, path: str = None, staged: bool = False):
+        left_lines, right_lines, lfmt, rfmt, groups, hunks = self._split(text or "")
         self._fill(self.left, left_lines, lfmt)
         self._fill(self.right, right_lines, rfmt)
+        self._connector.set_groups(groups)
+        self._hunks = hunks
+        self._nav_index = -1
+        for pane in (self.left, self.right):
+            pane._hunks = hunks
+            pane._ctx_path, pane._ctx_staged = path, staged
+            pane._nav_highlight = None
+            pane.viewport().update()
 
     @staticmethod
     def _fill(pane, lines, fmts):
@@ -375,12 +295,12 @@ class SideBySideDiffView(QWidget):
 
     @staticmethod
     def _split(text):
-        fmt_add = DiffView._mk("#e6ffed", "#22863a")
-        fmt_del = DiffView._mk("#ffeef0", "#b31d28")
-        fmt_add_strong = DiffView._mk("#8ae69a", "#0b4a1e")   # 수정된 줄에서 실제로 바뀐 글자
-        fmt_del_strong = DiffView._mk("#ffb3bd", "#6e0a16")
-        fmt_hunk = DiffView._mk("#f1f8ff", "#005cc5")
-        fmt_meta = DiffView._mk(None, "#6a737d")
+        fmt_add = _mk_fmt("#e6ffed", "#22863a")
+        fmt_del = _mk_fmt("#ffeef0", "#b31d28")
+        fmt_add_strong = _mk_fmt("#8ae69a", "#0b4a1e")   # 수정된 줄에서 실제로 바뀐 글자
+        fmt_del_strong = _mk_fmt("#ffb3bd", "#6e0a16")
+        fmt_hunk = _mk_fmt("#f1f8ff", "#005cc5")
+        fmt_meta = _mk_fmt(None, "#6a737d")
 
         def char_spans(old: str, new: str, is_left: bool) -> list:
             """같은 줄이 양쪽에 다 있을 때(수정된 줄) 어느 글자가 바뀌었는지
@@ -398,9 +318,16 @@ class SideBySideDiffView(QWidget):
 
         left, right, lfmt, rfmt = [], [], [], []
         dels, adds = [], []
+        groups = []     # [(start_row, ndels, nadds), ...] — 좌/우 둘 다 내용이 있는 "교체" 구간(커넥터용)
+        hunks = []      # [(start_row, end_row, ndel, nadd, patch), ...] — 헝크(@@) 단위(이동/강조/우클릭용)
+        header_lines: list = []   # 첫 헝크 전까지의 "diff --git"/"---"/"+++" 등 — 단일 파일 diff 가정
+        cur_hunk_start = None
+        cur_hunk_raw: list = []
 
         def flush():
             n = max(len(dels), len(adds))
+            if dels and adds:
+                groups.append((len(left), len(dels), len(adds)))
             for i in range(n):
                 d = dels[i] if i < len(dels) else ""
                 a = adds[i] if i < len(adds) else ""
@@ -415,6 +342,24 @@ class SideBySideDiffView(QWidget):
             dels.clear()
             adds.clear()
 
+        def close_hunk(end_row):
+            nonlocal cur_hunk_start, cur_hunk_raw
+            if cur_hunk_start is None:
+                return
+            s = cur_hunk_start
+            ndel = sum(1 for i in range(s, end_row + 1) if left[i].startswith("-"))
+            nadd = sum(1 for i in range(s, end_row + 1) if right[i].startswith("+"))
+            # 헝크 머리글에 "-N"/"+M" 줄 수를 붙여, 어느 쪽에 몇 줄이 바뀌었는지
+            # 바로 보이게 한다("왼쪽에 -가 몇 개고 오른쪽에 +가 몇 갠지" 피드백).
+            if ndel:
+                left[s] = left[s] + f"   (-{ndel})"
+            if nadd:
+                right[s] = right[s] + f"   (+{nadd})"
+            patch = "\n".join(header_lines) + "\n" + "\n".join(cur_hunk_raw) + "\n"
+            hunks.append((s, end_row, ndel, nadd, patch))
+            cur_hunk_start = None
+            cur_hunk_raw = []
+
         lines = text.split("\n")
         if lines and lines[-1] == "":
             lines = lines[:-1]
@@ -423,30 +368,69 @@ class SideBySideDiffView(QWidget):
                                 "deleted file", "similarity ", "rename ",
                                 "old mode", "new mode")):
                 flush()
+                close_hunk(len(left) - 1)
+                if not hunks:
+                    header_lines.append(line)
                 left.append(line); lfmt.append(fmt_meta)
                 right.append(line); rfmt.append(fmt_meta)
             elif line.startswith("@@"):
                 flush()
+                close_hunk(len(left) - 1)
+                cur_hunk_start = len(left)
+                cur_hunk_raw = [line]
                 left.append(line); lfmt.append(fmt_hunk)
                 right.append(line); rfmt.append(fmt_hunk)
             elif line.startswith("-"):
+                if cur_hunk_start is not None:
+                    cur_hunk_raw.append(line)
                 dels.append(line)
             elif line.startswith("+"):
+                if cur_hunk_start is not None:
+                    cur_hunk_raw.append(line)
                 adds.append(line)
             else:
                 flush()
+                if cur_hunk_start is not None:
+                    cur_hunk_raw.append(line)
                 left.append(line); lfmt.append(None)
                 right.append(line); rfmt.append(None)
         flush()
-        return left, right, lfmt, rfmt
+        close_hunk(len(left) - 1)
+        return left, right, lfmt, rfmt, groups, hunks
+
+    # ------------------------------------------------- 이전/다음 변경으로 이동
+    def goto_next_hunk(self):
+        self._goto_hunk(1)
+
+    def goto_prev_hunk(self):
+        self._goto_hunk(-1)
+
+    def _goto_hunk(self, direction: int):
+        if not self._hunks:
+            return
+        self._nav_index = (self._nav_index + direction) % len(self._hunks)
+        start_row, end_row = self._hunks[self._nav_index][:2]
+        start = self.left.document().findBlockByNumber(start_row)
+        if not start.isValid():
+            return
+        # 캐럿은 줄 맨 앞(칸 0)에만 둔다 — 범위 전체를 실제 선택(selection)으로
+        # 잡으면 Qt 가 가로 스크롤을 제멋대로 옆으로 끌고 간다("스크롤이 옆으로
+        # 드래그되면 안 돼" 버그). 강조는 테두리 오버레이로만, 양쪽 패널 모두에 한다.
+        self.left.setTextCursor(QTextCursor(start))
+        self.left.centerCursor()   # 스크롤 동기화로 right 도 같이 움직인다
+        self.left.horizontalScrollBar().setValue(0)
+        self.right.horizontalScrollBar().setValue(0)
+        self.left._nav_highlight = (start_row, end_row)
+        self.right._nav_highlight = (start_row, end_row)
+        self.left.viewport().update()
+        self.right.viewport().update()
 
 
 class DiffPanel(QWidget):
-    """통합 diff 뷰 / 나란히 보기를 토글할 수 있는 diff 패널.
-
-    DiffView 와 같은 show_text(text, path, staged) 인터페이스를 그대로 쓸 수
-    있게 감싸서, 기존 mainwindow.py 호출부를 바꾸지 않아도 되게 한다.
-    """
+    """나란히 보기(좌=이전/우=이후) diff 패널. "▲ 이전 변경"/"▼ 다음 변경"
+    버튼으로 헝크 단위 이동을 제공하고, interactive=True 면 헝크 우클릭으로
+    스테이지/언스테이지/되돌리기도 된다. 통합(한 칼럼) 보기 토글은 없다 —
+    항상 나란히 보기가 기본이자 유일한 모습이다."""
 
     def __init__(self, parent=None, interactive: bool = False):
         super().__init__(parent)
@@ -457,46 +441,29 @@ class DiffPanel(QWidget):
         toggle_row = QHBoxLayout()
         self._prev_hunk_btn = QPushButton("▲ 이전 변경")
         self._prev_hunk_btn.setToolTip("이전으로 변경된 부분으로 이동해 강조 표시")
-        self._prev_hunk_btn.clicked.connect(lambda: self.unified.goto_prev_hunk())
+        self._prev_hunk_btn.clicked.connect(lambda: self.view.goto_prev_hunk())
         self._next_hunk_btn = QPushButton("▼ 다음 변경")
         self._next_hunk_btn.setToolTip("다음으로 변경된 부분으로 이동해 강조 표시")
-        self._next_hunk_btn.clicked.connect(lambda: self.unified.goto_next_hunk())
+        self._next_hunk_btn.clicked.connect(lambda: self.view.goto_next_hunk())
         toggle_row.addWidget(self._prev_hunk_btn)
         toggle_row.addWidget(self._next_hunk_btn)
         toggle_row.addStretch(1)
-        self._side_cb = QCheckBox("나란히 보기")
-        self._side_cb.toggled.connect(self._toggle)
-        toggle_row.addWidget(self._side_cb)
         lay.addLayout(toggle_row)
 
-        self._stack = QStackedWidget()
-        self.unified = DiffView(interactive=interactive)
-        self._side = SideBySideDiffView()
-        self._stack.addWidget(self.unified)
-        self._stack.addWidget(self._side)
-        lay.addWidget(self._stack)
-
-        self._last_text = ""
+        self.view = SideBySideDiffView(interactive=interactive)
+        lay.addWidget(self.view)
 
     @property
     def on_hunk_action(self):
-        return self.unified.on_hunk_action
+        return self.view.on_hunk_action
 
     @on_hunk_action.setter
     def on_hunk_action(self, fn):
-        self.unified.on_hunk_action = fn
-
-    def _toggle(self, checked):
-        self._stack.setCurrentIndex(1 if checked else 0)
-        if checked:
-            self._side.show_text(self._last_text)
+        self.view.on_hunk_action = fn
 
     def show_text(self, text: str, path: str = None, staged: bool = False):
-        self._last_text = text or ""
-        self.unified.show_text(text, path=path, staged=staged)
-        if self._side_cb.isChecked():
-            self._side.show_text(self._last_text)
-        has_hunks = bool(self.unified._nav_hunks)
+        self.view.show_text(text, path=path, staged=staged)
+        has_hunks = bool(self.view._hunks)
         self._prev_hunk_btn.setEnabled(has_hunks)
         self._next_hunk_btn.setEnabled(has_hunks)
 
