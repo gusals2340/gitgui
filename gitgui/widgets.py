@@ -6,7 +6,7 @@ import difflib
 import html
 import re
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPen, QPixmap,
                            QPolygonF, QTextBlockFormat, QTextCharFormat, QTextCursor)
 from PySide6.QtWidgets import (QComboBox, QDialog,
@@ -15,8 +15,8 @@ from PySide6.QtWidgets import (QComboBox, QDialog,
                                QPlainTextEdit, QProgressBar, QPushButton,
                                QRadioButton, QSplitter,
                                QStyle, QStyledItemDelegate,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout,
-                               QWidget)
+                               QTableWidget, QTableWidgetItem, QToolTip,
+                               QVBoxLayout, QWidget)
 
 from .gitclient import GitError
 
@@ -1019,6 +1019,7 @@ class GraphDelegate(QStyledItemDelegate):
     def __init__(self, model, parent=None):
         super().__init__(parent)
         self.model = model
+        self._hidden_refs: dict = {}   # 행 번호 -> 배지 칸이 모자라 접힌 ref 이름들(툴팁용)
 
     def _graph_px(self):
         return self.model.graph_width * self.COL_W + 8
@@ -1095,20 +1096,30 @@ class GraphDelegate(QStyledItemDelegate):
             painter.drawText(x + 5, midy + fm.ascent() // 2 - 1, label)
             painter.setFont(option.font)
             x += w + 4
-        for name, kind in _parse_refs(commit.refs):
+        refs = [(_ref_label(n, k), k) for n, k in _parse_refs(commit.refs)]
+        # 배지가 많아 메시지 칸을 다 먹지 않도록, 메시지 자리(행 폭의 40%, 최소
+        # 160px)를 남기고 그 안에 들어가는 만큼만 그린 뒤 나머지는 "+N개 더" 하나로
+        # 접는다. 접힌 이름은 행에 마우스를 올리면 툴팁으로 보인다(helpEvent).
+        limit = r.right() - max(160, int(r.width() * 0.4))
+        more_w = fm.horizontalAdvance("+99개 더") + 10
+        self._hidden_refs.pop(index.row(), None)
+        for i, (label, kind) in enumerate(refs):
+            w = fm.horizontalAdvance(label) + 10
+            reserve = more_w + 4 if i < len(refs) - 1 else 0
+            if i > 0 and x + w + reserve > limit:   # 첫 배지(보통 현재 브랜치)는 항상 그림
+                hidden = refs[i:]
+                self._hidden_refs[index.row()] = [lb for lb, _k in hidden]
+                label = f"+{len(hidden)}개 더"
+                w = fm.horizontalAdvance(label) + 10
+                painter.setBrush(QColor("#fff3e0"))
+                painter.setPen(QPen(QColor("#e65100")))
+                painter.drawRoundedRect(x, r.top() + 3, w, r.height() - 6, 3, 3)
+                painter.setPen(QPen(QColor("#bf360c")))
+                painter.drawText(x + 5, midy + fm.ascent() // 2 - 1, label)
+                x += w + 4
+                break
             bg = {"head": "#ffd54f", "local": "#c8e6c9",
                   "remote": "#bbdefb", "tag": "#e1bee7"}.get(kind, "#eceff1")
-            # 원격 배지는 이름에 "origin/..." 이 붙어 로컬과 구분되지만, 로컬/HEAD
-            # 배지는 색만 다르고 글자로는 구분이 안 됐다 — "로컬이면 로컬이라고
-            # 옆에 붙이라"는 지적대로 글자를 덧붙인다(색만으로 구분 금지).
-            # origin/HEAD 는 체크아웃할 브랜치가 아니므로 회색 + 점선 테두리 + 글자로 구분.
-            if kind in ("head", "local"):
-                label = f"{name} (로컬)"
-            elif kind == "remote_head":
-                label = f"{name} (원격 기본 브랜치 표시)"
-            else:
-                label = name
-            w = fm.horizontalAdvance(label) + 10
             painter.setBrush(QColor(bg))
             pen = QPen(QColor("#90a4ae"))
             if kind == "remote_head":
@@ -1127,6 +1138,25 @@ class GraphDelegate(QStyledItemDelegate):
 
     def sizeHint(self, option, index):
         return QSize(self._graph_px() + 240, 22)
+
+    def helpEvent(self, event, view, option, index):
+        hidden = self._hidden_refs.get(index.row())
+        if event.type() == QEvent.ToolTip and hidden:
+            QToolTip.showText(event.globalPos(), "접힌 ref:\n" + "\n".join(hidden), view)
+            return True
+        return super().helpEvent(event, view, option, index)
+
+
+def _ref_label(name: str, kind: str) -> str:
+    # 원격 배지는 이름에 "origin/..." 이 붙어 로컬과 구분되지만, 로컬/HEAD
+    # 배지는 색만 다르고 글자로는 구분이 안 됐다 — "로컬이면 로컬이라고
+    # 옆에 붙이라"는 지적대로 글자를 덧붙인다(색만으로 구분 금지).
+    # origin/HEAD 는 체크아웃할 브랜치가 아니므로 회색 + 점선 테두리 + 글자로 구분.
+    if kind in ("head", "local"):
+        return f"{name} (로컬)"
+    if kind == "remote_head":
+        return f"{name} (원격 기본 브랜치 표시)"
+    return name
 
 
 def _parse_refs(decoration: str):
