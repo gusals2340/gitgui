@@ -1490,8 +1490,8 @@ def _ref_label(name: str, kind: str) -> str:
     # origin/HEAD 는 체크아웃할 브랜치가 아니므로 회색 + 점선 테두리 + 글자로 구분.
     # HEAD 는 노란색만으로는 "지금 체크아웃된 곳"인지 안 보인다는 지적대로 글자로 명시.
     if kind == "head":
-        # HEAD 는 늘 로컬 브랜치를 가리키므로 "(로컬)" 은 빼서 배지 폭을 아낀다
-        return "HEAD (분리됨)" if name == "HEAD" else f"HEAD → {name}"
+        # 로컬인지 아닌지는 배지 폭이 모자라도 반드시 브랜치 이름 옆에 글자로 쓴다(사용자 지시).
+        return "HEAD (분리됨)" if name == "HEAD" else f"HEAD → {name} (로컬)"
     if kind == "local":
         return f"{name} (로컬)"
     if kind == "remote_head":
