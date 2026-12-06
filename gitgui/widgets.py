@@ -80,6 +80,9 @@ def avatar_pixmap(name: str, size: int = 40) -> QPixmap:
     return pix
 
 
+_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)")
+
+
 def _mk_fmt(bg, fg):
     fmt = QTextCharFormat()
     if bg:
@@ -87,6 +90,20 @@ def _mk_fmt(bg, fg):
     if fg:
         fmt.setForeground(QColor(fg))
     return fmt
+
+
+class _LineNumberArea(QWidget):
+    """_DiffPane 왼쪽에 붙는 줄 번호 칸."""
+
+    def __init__(self, editor):
+        super().__init__(editor)
+        self.editor = editor
+
+    def sizeHint(self):
+        return QSize(self.editor._line_number_area_width(), 0)
+
+    def paintEvent(self, event):
+        self.editor._paint_line_numbers(event)
 
 
 class _DiffPane(QPlainTextEdit):
@@ -114,6 +131,53 @@ class _DiffPane(QPlainTextEdit):
         if interactive:
             self.setContextMenuPolicy(Qt.CustomContextMenu)
             self.customContextMenuRequested.connect(self._show_hunk_menu)
+
+        # 줄마다 실제 파일 줄 번호(왼쪽=이전 파일, 오른쪽=이후 파일). 머리글/빈 채움 줄은 None.
+        self._line_nums: list = []
+        self._line_number_area = _LineNumberArea(self)
+        self.updateRequest.connect(self._update_line_number_area)
+        self._update_line_number_area_width()
+
+    # ------------------------------------------------------ 줄 번호 칸
+    def set_line_numbers(self, nums: list):
+        self._line_nums = nums
+        self._update_line_number_area_width()
+        self._line_number_area.update()
+
+    def _line_number_area_width(self) -> int:
+        biggest = max((n for n in self._line_nums if n), default=1)
+        return 10 + self.fontMetrics().horizontalAdvance("9") * len(str(biggest))
+
+    def _update_line_number_area_width(self):
+        self.setViewportMargins(self._line_number_area_width(), 0, 0, 0)
+
+    def _update_line_number_area(self, rect, dy):
+        if dy:
+            self._line_number_area.scroll(0, dy)
+        else:
+            self._line_number_area.update(0, rect.y(), self._line_number_area.width(), rect.height())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        cr = self.contentsRect()
+        self._line_number_area.setGeometry(
+            QRect(cr.left(), cr.top(), self._line_number_area_width(), cr.height()))
+
+    def _paint_line_numbers(self, event):
+        painter = QPainter(self._line_number_area)
+        painter.fillRect(event.rect(), QColor("#f0f1f2"))
+        painter.setPen(QColor("#9aa0a6"))
+        block = self.firstVisibleBlock()
+        top = int(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
+        while block.isValid() and top <= event.rect().bottom():
+            bottom = top + int(self.blockBoundingRect(block).height())
+            n = block.blockNumber()
+            num = self._line_nums[n] if n < len(self._line_nums) else None
+            if num and bottom >= event.rect().top():
+                painter.drawText(0, top, self._line_number_area.width() - 5,
+                                 self.fontMetrics().height(), Qt.AlignRight, str(num))
+            block = block.next()
+            top = bottom
 
     def _show_hunk_menu(self, pos):
         if not self._hunks or not self.on_hunk_action:
@@ -260,9 +324,11 @@ class SideBySideDiffView(QWidget):
         self._syncing = False
 
     def show_text(self, text: str, path: str = None, staged: bool = False):
-        left_lines, right_lines, lfmt, rfmt, groups, hunks = self._split(text or "")
+        left_lines, right_lines, lfmt, rfmt, groups, hunks, lnum, rnum = self._split(text or "")
         self._fill(self.left, left_lines, lfmt)
         self._fill(self.right, right_lines, rfmt)
+        self.left.set_line_numbers(lnum)
+        self.right.set_line_numbers(rnum)
         self._connector.set_groups(groups)
         self._hunks = hunks
         self._nav_index = -1
@@ -317,6 +383,8 @@ class SideBySideDiffView(QWidget):
             return spans
 
         left, right, lfmt, rfmt = [], [], [], []
+        lnum, rnum = [], []   # 줄마다 실제 파일 줄 번호(머리글/빈 채움 줄은 None)
+        old_no = new_no = 0
         dels, adds = [], []
         groups = []     # [(start_row, ndels, nadds), ...] — 좌/우 둘 다 내용이 있는 "교체" 구간(커넥터용)
         hunks = []      # [(start_row, end_row, ndel, nadd, patch), ...] — 헝크(@@) 단위(이동/강조/우클릭용)
@@ -325,6 +393,7 @@ class SideBySideDiffView(QWidget):
         cur_hunk_raw: list = []
 
         def flush():
+            nonlocal old_no, new_no
             n = max(len(dels), len(adds))
             if dels and adds:
                 groups.append((len(left), len(dels), len(adds)))
@@ -333,12 +402,16 @@ class SideBySideDiffView(QWidget):
                 a = adds[i] if i < len(adds) else ""
                 left.append(d)
                 right.append(a)
+                lnum.append(old_no + i if d else None)
+                rnum.append(new_no + i if a else None)
                 if d and a:
                     lfmt.append(char_spans(d, a, is_left=True))
                     rfmt.append(char_spans(d, a, is_left=False))
                 else:
                     lfmt.append(fmt_del if d else None)
                     rfmt.append(fmt_add if a else None)
+            old_no += len(dels)
+            new_no += len(adds)
             dels.clear()
             adds.clear()
 
@@ -371,15 +444,18 @@ class SideBySideDiffView(QWidget):
                 close_hunk(len(left) - 1)
                 if not hunks:
                     header_lines.append(line)
-                left.append(line); lfmt.append(fmt_meta)
-                right.append(line); rfmt.append(fmt_meta)
+                left.append(line); lfmt.append(fmt_meta); lnum.append(None)
+                right.append(line); rfmt.append(fmt_meta); rnum.append(None)
             elif line.startswith("@@"):
                 flush()
                 close_hunk(len(left) - 1)
+                m = _HUNK_RE.match(line)
+                if m:
+                    old_no, new_no = int(m.group(1)), int(m.group(2))
                 cur_hunk_start = len(left)
                 cur_hunk_raw = [line]
-                left.append(line); lfmt.append(fmt_hunk)
-                right.append(line); rfmt.append(fmt_hunk)
+                left.append(line); lfmt.append(fmt_hunk); lnum.append(None)
+                right.append(line); rfmt.append(fmt_hunk); rnum.append(None)
             elif line.startswith("-"):
                 if cur_hunk_start is not None:
                     cur_hunk_raw.append(line)
@@ -392,11 +468,18 @@ class SideBySideDiffView(QWidget):
                 flush()
                 if cur_hunk_start is not None:
                     cur_hunk_raw.append(line)
+                if cur_hunk_start is None or line.startswith("\\"):
+                    # 헝크 밖 줄, "\ No newline at end of file" 은 실제 파일 줄이 아님
+                    lnum.append(None); rnum.append(None)
+                else:
+                    lnum.append(old_no); rnum.append(new_no)
+                    old_no += 1
+                    new_no += 1
                 left.append(line); lfmt.append(None)
                 right.append(line); rfmt.append(None)
         flush()
         close_hunk(len(left) - 1)
-        return left, right, lfmt, rfmt, groups, hunks
+        return left, right, lfmt, rfmt, groups, hunks, lnum, rnum
 
     # ------------------------------------------------- 이전/다음 변경으로 이동
     def goto_next_hunk(self):

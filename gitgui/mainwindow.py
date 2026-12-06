@@ -210,7 +210,7 @@ class MainWindow(QMainWindow):
 
         search_row = QHBoxLayout()
         self.log_search = QLineEdit()
-        self.log_search.setPlaceholderText("메시지/작성자 검색 후 Enter…")
+        self.log_search.setPlaceholderText("메시지/작성자/커밋 해시 검색 후 Enter…")
         self.log_search.returnPressed.connect(lambda: self._log_search_step(1))
         search_row.addWidget(self.log_search)
         prev_btn = QPushButton("◀ 이전")
@@ -983,7 +983,9 @@ class MainWindow(QMainWindow):
         for i in range(1, n + 1):
             row = (start + direction * i) % n
             c = self.log_model.commit_at(row)
-            if c and (text in c.subject.lower() or text in c.author_name.lower()):
+            # 해시는 앞부분(짧은 해시)이든 전체 해시든 앞에서부터 일치하면 찾는다.
+            if c and (text in c.subject.lower() or text in c.author_name.lower()
+                      or (c.hash and c.hash.startswith(text))):
                 self.log_view.selectRow(row)
                 self.log_view.scrollTo(self.log_model.index(row, 0))
                 return
