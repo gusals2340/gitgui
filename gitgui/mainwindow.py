@@ -23,7 +23,7 @@ from .gitclient import Commit, GitClient, GitError
 from .models import FileChangeModel, LogModel
 from .widgets import (ConflictResolveDialog, DiffPanel, GitignoreDialog,
                       GraphDelegate, InteractiveRebaseDialog, ProgressDialog,
-                      RemoteManagerDialog, TextDialog, avatar_pixmap)
+                      RemoteManagerDialog, TextDialog, _parse_refs, avatar_pixmap)
 from .workers import run_async
 
 
@@ -238,6 +238,7 @@ class MainWindow(QMainWindow):
         self.log_view.setColumnWidth(1, 130)
         self.log_view.setColumnWidth(2, 130)
         self.log_view.selectionModel().selectionChanged.connect(self._log_selection)
+        self.log_view.doubleClicked.connect(self._log_double_clicked)
         self.log_view.setContextMenuPolicy(Qt.CustomContextMenu)
         self.log_view.customContextMenuRequested.connect(self._log_menu)
         wrap_lay.addWidget(self.log_view)
@@ -859,11 +860,67 @@ class MainWindow(QMainWindow):
         if not data:
             return
         kind, payload = data
-        if kind == "ref" and payload.kind == "local":
-            self._do(lambda: self.client.checkout(payload.name))
-        elif kind == "ref" and payload.kind == "remote":
-            local = payload.name.split("/", 1)[-1]
-            self._do(lambda: self.client.checkout_new(local, payload.name))
+        if kind == "ref":
+            self._checkout_branch(payload.name, payload.kind)
+
+    def _checkout_branch(self, name: str, kind: str):
+        """브랜치 체크아웃 공용 핸들러(브랜치 트리 더블클릭/우클릭, 그래프 행 더블클릭).
+        원격 브랜치는 같은 이름 로컬 브랜치가 있으면 그걸, 없으면 트래킹 브랜치를 만든다."""
+        if kind == "local":
+            self._do(lambda: self.client.checkout(name))
+        elif kind == "remote":
+            local = name.split("/", 1)[-1]
+            if any(r.kind == "local" and r.name == local for r in self.client.refs()):
+                self._do(lambda: self.client.checkout(local))
+            else:
+                self._do(lambda: self.client.checkout_new(local, name))
+
+    def _checkout_commit(self, rev: str):
+        """커밋 체크아웃 공용 핸들러(그래프 행 더블클릭/우클릭). 브랜치가 아닌
+        분리된 HEAD 가 되므로 한 번 확인한다."""
+        if QMessageBox.question(
+                self, "커밋 체크아웃",
+                f"{rev[:9]} 커밋으로 체크아웃합니다.\n"
+                "브랜치가 아닌 분리된 HEAD(detached) 상태가 됩니다. 계속할까요?") != QMessageBox.Yes:
+            return
+        self._do(lambda: self.client.checkout(rev))
+
+    def _log_double_clicked(self, index):
+        """그래프 행 더블클릭: 그 행에 브랜치 배지가 있으면 그 브랜치로,
+        없으면 그 커밋으로(분리된 HEAD) 체크아웃한다."""
+        if not self.client:
+            return
+        c = self.log_model.commit_at(index.row())
+        if not c or not c.hash:
+            return   # 맨 위 "작업 트리" 가상 행
+        refs = _parse_refs(c.refs)
+        is_current = any(kind == "head" for _, kind in refs)
+        here = {name for name, kind in refs if kind in ("head", "local")}
+        choices = [(name, "local") for name, kind in refs if kind == "local"]
+        for name, kind in refs:
+            # origin/HEAD 는 브랜치가 아니고, 같은 이름 로컬 브랜치가 이 행에 있으면 그걸로 충분
+            if kind == "remote" and not name.endswith("/HEAD") \
+                    and name.split("/", 1)[-1] not in here:
+                choices.append((name, "remote"))
+        if not choices:
+            if is_current:
+                self.statusBar().showMessage("이미 지금 체크아웃된 위치입니다", 3000)
+            else:
+                self._checkout_commit(c.hash)
+            return
+        if len(choices) == 1:
+            self._checkout_branch(*choices[0])
+            return
+        detached = "이 커밋으로 체크아웃(분리된 HEAD)"
+        labels = [f"{n} ({'로컬' if k == 'local' else '원격'})" for n, k in choices] + [detached]
+        picked, ok = QInputDialog.getItem(self, "체크아웃", "어느 브랜치로 체크아웃할까요?",
+                                          labels, 0, False)
+        if not ok:
+            return
+        if picked == detached:
+            self._checkout_commit(c.hash)
+        else:
+            self._checkout_branch(*choices[labels.index(picked)])
 
     def _tree_menu(self, pos):
         item = self.tree.itemAt(pos)
@@ -1015,8 +1072,7 @@ class MainWindow(QMainWindow):
         if not c or not c.hash:
             return
         menu = QMenu(self)
-        menu.addAction("이 커밋으로 체크아웃(detached)",
-                       lambda: self._do(lambda: self.client.checkout(c.hash)))
+        menu.addAction("이 커밋으로 체크아웃(detached)", lambda: self._checkout_commit(c.hash))
         menu.addAction("여기에 새 브랜치…", lambda: self._branch_at(c.hash))
         menu.addAction("여기에 태그…", lambda: self._tag_at(c.hash))
         menu.addSeparator()
