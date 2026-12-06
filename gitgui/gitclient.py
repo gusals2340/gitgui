@@ -283,8 +283,12 @@ class GitClient:
         return self._run("submodule", "add", url, path)
 
     # ------------------------------------------------------------------ status
+    # 보기 메뉴 "추적 안 되는 파일 표시" 토글(False 면 status 에서 ?? 파일을 뺀다)
+    show_untracked = True
+
     def status(self) -> RepoStatus:
-        out = self._run("status", "--porcelain=v2", "--branch", "-z")
+        out = self._run("status", "--porcelain=v2", "--branch", "-z",
+                        "-unormal" if self.show_untracked else "-uno")
         st = RepoStatus()
         tokens = out.split("\0")
         i = 0
@@ -568,6 +572,67 @@ class GitClient:
                 ok, _ = self.run_raw(["restore", "--", p])
                 if not ok:
                     self._run("checkout", "--", p)
+
+    def untrack(self, paths) -> str:
+        """추적 중지(파일은 디스크에 남김): git rm --cached."""
+        return self._run("rm", "-r", "--cached", "--", *paths)
+
+    def add_to_gitignore(self, patterns) -> str:
+        """저장소 루트 .gitignore 끝에 패턴 추가(이미 있는 줄은 건너뜀)."""
+        path = os.path.join(self.workdir, ".gitignore")
+        existing = ""
+        if os.path.exists(path):
+            with open(path, encoding="utf-8", errors="replace") as f:
+                existing = f.read()
+        have = {l.strip() for l in existing.splitlines()}
+        new = [p for p in patterns if p.strip() and p.strip() not in have]
+        if new:
+            with open(path, "a", encoding="utf-8", newline="\n") as f:
+                if existing and not existing.endswith("\n"):
+                    f.write("\n")
+                f.write("\n".join(new) + "\n")
+        return path
+
+    def clean_preview(self) -> list:
+        """git clean 으로 지워질 추적 안 되는 파일/폴더 목록(실제로 지우지 않음)."""
+        out = self._run("clean", "-nd")
+        return [l[len("Would remove "):] for l in out.splitlines() if l.startswith("Would remove ")]
+
+    def clean(self) -> str:
+        return self._run("clean", "-fd")
+
+    def undo_last_commit(self) -> str:
+        """마지막 커밋 취소(변경은 스테이지에 그대로 남김)."""
+        return self._run("reset", "--soft", "HEAD~1")
+
+    def tracked_files(self) -> list:
+        return [l for l in self._run("ls-files").splitlines() if l]
+
+    def set_upstream(self, branch: str, upstream: str) -> str:
+        return self._run("branch", f"--set-upstream-to={upstream}", branch)
+
+    def unset_upstream(self, branch: str) -> str:
+        return self._run("branch", "--unset-upstream", branch)
+
+    def delete_tag(self, name: str) -> str:
+        return self._run("tag", "-d", name)
+
+    def push_tags(self, remote: str = "origin", on_progress=None) -> str:
+        return self._run_streaming("push", "--progress", remote, "--tags", on_progress=on_progress)
+
+    def delete_remote_branch(self, remote: str, branch: str, on_progress=None) -> str:
+        return self._run_streaming("push", "--progress", remote, "--delete", branch,
+                                   on_progress=on_progress)
+
+    def diff_refs(self, a: str, b: str) -> str:
+        """두 ref/커밋 사이 전체 diff(a 기준으로 b 에서 바뀐 것)."""
+        return self._run("diff", a, b, "--")
+
+    def gc(self) -> str:
+        return self._run("gc")
+
+    def fsck(self) -> str:
+        return self._run("fsck", "--no-progress", check=False)
 
     def commit(self, message: str, amend=False) -> str:
         args = ["commit", "-m", message]

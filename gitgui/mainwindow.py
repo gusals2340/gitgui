@@ -359,16 +359,67 @@ class MainWindow(QMainWindow):
         self._act(m_remote, "Pull", self.do_pull)
         self._act(m_remote, "Pull (rebase)", lambda: self.do_pull(rebase=True))
         self._act(m_remote, "Push", self.do_push)
+        self._act(m_remote, "Sync (Pull 후 Push)", self.do_sync)
+        self._act(m_remote, "강제 Push(--force-with-lease)…", self.do_force_push)
+        self._act(m_remote, "태그 모두 Push", self._push_tags)
+        self._act(m_remote, "원격 브랜치 삭제…", self._delete_remote_branch)
         m_remote.addSeparator()
         self._act(m_remote, "원격 관리…", self._manage_remotes)
 
+        m_local = self.menuBar().addMenu("로컬")
+        self._act(m_local, "커밋 메시지 입력으로 이동", self.commit_msg.setFocus, "Ctrl+K")
+        self._act(m_local, "스테이지", self.stage_selected, "Ctrl+T")
+        self._act(m_local, "언스테이지", self.unstage_selected, "Ctrl+U")
+        self._act(m_local, "되돌리기(변경 버림)…", self.discard_selected)
+        self._act(m_local, "충돌 해결됨으로 표시", self.stage_selected)
+        m_local.addSeparator()
+        self._act(m_local, ".gitignore에 추가…", self._ignore_selected)
+        self._act(m_local, "추적 중지(파일은 남김)…", self._untrack_selected)
+        self._act(m_local, "추적 안 되는 파일 정리(clean)…", self._clean_untracked)
+        m_local.addSeparator()
+        self._act(m_local, "마지막 커밋 취소(변경은 스테이지에 남김)…", self._undo_last_commit)
+        self._act(m_local, "마지막 커밋 메시지 수정", lambda: self.amend_cb.setChecked(True))
+        m_local.addSeparator()
+        self._act(m_local, "스태시 저장…", self.stash_save)
+        self._act(m_local, "최근 스태시 적용", self.apply_latest_stash)
+
         m_branch = self.menuBar().addMenu("브랜치")
+        self._act(m_branch, "체크아웃…", self._checkout_pick, "Ctrl+Shift+C")
         self._act(m_branch, "새 브랜치…", self.new_branch_here)
-        self._act(m_branch, "스태시 저장…", self.stash_save)
+        self._act(m_branch, "이름 변경…", lambda: self._pick_local_branch("이름 변경", self._rename_branch))
+        self._act(m_branch, "삭제…", lambda: self._pick_local_branch("삭제", self._delete_branch))
+        m_branch.addSeparator()
+        self._act(m_branch, "현재 브랜치에 머지…", self._merge_pick)
+        self._act(m_branch, "현재 브랜치를 리베이스…", self._rebase_pick)
+        m_branch.addSeparator()
+        self._act(m_branch, "업스트림 설정…", self._set_upstream)
+        self._act(m_branch, "업스트림 해제", self._unset_upstream)
+        m_branch.addSeparator()
+        self._act(m_branch, "태그 추가(HEAD)…", lambda: self._tag_at("HEAD"))
+        self._act(m_branch, "태그 삭제…", self._delete_tag)
+
+        m_query = self.menuBar().addMenu("조회")
+        self._act(m_query, "커밋 검색", self.log_search.setFocus, "Ctrl+F")
+        self._act(m_query, "파일 Blame…", lambda: self._pick_tracked_file("Blame", self._show_blame))
+        self._act(m_query, "파일 히스토리…", lambda: self._pick_tracked_file("파일 히스토리", self._show_file_log))
+        self._act(m_query, "두 브랜치/커밋 비교…", self._compare_refs)
+        self._act(m_query, "Reflog", self._show_reflog)
+
+        m_tools = self.menuBar().addMenu("도구")
+        self._act(m_tools, "탐색기에서 열기", self._open_in_explorer)
+        self._act(m_tools, "여기서 터미널 열기", self._open_terminal)
+        m_tools.addSeparator()
+        self._act(m_tools, "저장소 최적화(gc)", lambda: self._run_report("저장소 최적화(gc)", self.client.gc))
+        self._act(m_tools, "저장소 무결성 검사(fsck)", lambda: self._run_report("저장소 무결성 검사(fsck)", self.client.fsck))
 
         m_view = self.menuBar().addMenu("보기")
         self._act(m_view, "Reflog", self._show_reflog)
         self._act(m_view, "모든 브랜치 보기(필터 해제)", self._show_all_branches)
+        untracked_act = QAction("추적 안 되는 파일 표시", self, checkable=True)
+        untracked_act.setChecked(self.settings.value("show_untracked", True, type=bool))
+        GitClient.show_untracked = untracked_act.isChecked()
+        untracked_act.toggled.connect(self._toggle_untracked)
+        m_view.addAction(untracked_act)
         m_view.addSeparator()
         theme_group = QActionGroup(self)
         theme_group.setExclusive(True)
@@ -1398,6 +1449,174 @@ class MainWindow(QMainWindow):
         name, ok = QInputDialog.getText(self, "새 브랜치", "이름:")
         if ok and name:
             self._do(lambda: self.client.checkout_new(name))
+
+    # ------------------------------------- 메뉴바(로컬/브랜치/원격/조회/도구) 핸들러
+    def _pick(self, title, label, items):
+        """목록에서 하나 고르기. 취소/빈 목록이면 None."""
+        if not items:
+            QMessageBox.information(self, title, "고를 항목이 없습니다.")
+            return None
+        choice, ok = QInputDialog.getItem(self, title, label, items, 0, False)
+        return choice if ok else None
+
+    def _ref_names(self, *kinds):
+        return [r.name for r in self.client.refs()
+                if r.kind in kinds and not r.name.endswith("/HEAD")]
+
+    def _checkout_pick(self):
+        if not self.client:
+            return
+        refs = [(r.name, r.kind) for r in self.client.refs()
+                if r.kind in ("local", "remote") and not r.name.endswith("/HEAD")]
+        name = self._pick("체크아웃", "브랜치:", [n for n, _ in refs])
+        if name:
+            self._checkout_branch(name, dict(refs)[name])
+
+    def _pick_local_branch(self, title, handler):
+        if self.client:
+            name = self._pick(f"브랜치 {title}", "브랜치:", self._ref_names("local"))
+            if name:
+                handler(name)
+
+    def _merge_pick(self):
+        if self.client:
+            name = self._pick("머지", "현재 브랜치에 머지할 브랜치:", self._ref_names("local", "remote"))
+            if name:
+                self._merge_ref(name, f"'{name}' 브랜치")
+
+    def _rebase_pick(self):
+        if self.client:
+            name = self._pick("리베이스", "현재 브랜치를 이 위로 리베이스:", self._ref_names("local", "remote"))
+            if name:
+                self._do(lambda: self.client.rebase(name))
+
+    def _set_upstream(self):
+        if not self.client:
+            return
+        branch = self.client.status().branch
+        up = self._pick("업스트림 설정", f"'{branch}' 가 따라갈 원격 브랜치:", self._ref_names("remote"))
+        if up:
+            self._do(lambda: self.client.set_upstream(branch, up))
+
+    def _unset_upstream(self):
+        if self.client:
+            branch = self.client.status().branch
+            self._do(lambda: self.client.unset_upstream(branch))
+
+    def _delete_tag(self):
+        if self.client:
+            name = self._pick("태그 삭제", "삭제할 태그(로컬):", self._ref_names("tag"))
+            if name and QMessageBox.question(self, "태그 삭제", f"태그 '{name}' 을(를) 삭제할까요?") == QMessageBox.Yes:
+                self._do(lambda: self.client.delete_tag(name))
+
+    def _push_tags(self):
+        if self.client and QMessageBox.question(self, "태그 Push", "모든 태그를 origin 에 Push 할까요?") == QMessageBox.Yes:
+            self._async(lambda on_progress=None: self.client.push_tags(on_progress=on_progress), "태그 Push")
+
+    def _delete_remote_branch(self):
+        if not self.client:
+            return
+        name = self._pick("원격 브랜치 삭제", "삭제할 원격 브랜치:", self._ref_names("remote"))
+        if not name or "/" not in name:
+            return
+        remote, branch = name.split("/", 1)
+        if QMessageBox.warning(self, "원격 브랜치 삭제",
+                               f"원격 '{remote}' 에서 '{branch}' 브랜치를 지웁니다. 되돌리기 어렵습니다.\n계속할까요?",
+                               QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self._async(lambda on_progress=None:
+                    self.client.delete_remote_branch(remote, branch, on_progress=on_progress), "원격 브랜치 삭제")
+
+    def _selected_worktree_paths(self):
+        """작업 트리 탭에서 선택된 파일(스테이지 안 된 쪽 + 된 쪽)."""
+        return (self.unstaged_model.paths(self._selected_rows(self.unstaged_view))
+                + self.staged_model.paths(self._selected_rows(self.staged_view)))
+
+    def _ignore_selected(self):
+        if not self.client:
+            return
+        paths = self._selected_worktree_paths()
+        text, ok = QInputDialog.getMultiLineText(self, ".gitignore에 추가",
+                                                 "추가할 패턴(한 줄에 하나):", "\n".join(paths))
+        if ok and text.strip():
+            self._do(lambda: self.client.add_to_gitignore(text.splitlines()))
+
+    def _untrack_selected(self):
+        paths = self._selected_worktree_paths() if self.client else []
+        if not paths:
+            return
+        if QMessageBox.question(self, "추적 중지", "다음 파일을 git 추적에서 뺍니다(디스크 파일은 남음):\n"
+                                + "\n".join(paths)) == QMessageBox.Yes:
+            self._do(lambda: self.client.untrack(paths))
+
+    def _clean_untracked(self):
+        if not self.client:
+            return
+        targets = self.client.clean_preview()
+        if not targets:
+            QMessageBox.information(self, "정리", "지울 추적 안 되는 파일이 없습니다.")
+            return
+        if QMessageBox.warning(self, "추적 안 되는 파일 정리",
+                               "다음 파일/폴더를 디스크에서 영구 삭제합니다(휴지통으로 가지 않음):\n\n"
+                               + "\n".join(targets[:40]) + ("\n…" if len(targets) > 40 else ""),
+                               QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+            self._do(self.client.clean)
+
+    def _undo_last_commit(self):
+        if self.client and QMessageBox.question(
+                self, "마지막 커밋 취소",
+                "마지막 커밋을 취소합니다. 변경 내용은 스테이지에 그대로 남습니다(reset --soft HEAD~1).\n"
+                "이미 Push 한 커밋이면 원격과 어긋납니다. 계속할까요?") == QMessageBox.Yes:
+            msg = self.client.last_commit_message()
+            if self._do(self.client.undo_last_commit) and not self.commit_msg.toPlainText().strip():
+                self.commit_msg.setPlainText(msg)
+
+    def _pick_tracked_file(self, title, handler):
+        if self.client:
+            path = self._pick(title, "파일:", self.client.tracked_files())
+            if path:
+                handler(path)
+
+    def _compare_refs(self):
+        if not self.client:
+            return
+        names = ["HEAD"] + self._ref_names("local", "remote", "tag")
+        a = self._pick("비교", "기준(왼쪽):", names)
+        b = a and self._pick("비교", f"'{a}' 와 비교할 대상(오른쪽):", names)
+        if not b:
+            return
+        try:
+            text = self.client.diff_refs(a, b)
+        except GitError as e:
+            QMessageBox.critical(self, "비교 실패", str(e))
+            return
+        self.diff_panel.show_text(text or f"(차이 없음: {a} ↔ {b})")
+        self.statusBar().showMessage(f"비교: {a} → {b}", 5000)
+
+    def _open_in_explorer(self):
+        if self.client:
+            os.startfile(self.client.workdir)
+
+    def _open_terminal(self):
+        if self.client:
+            import subprocess
+            subprocess.Popen(["cmd.exe", "/K"], cwd=self.client.workdir,
+                             creationflags=subprocess.CREATE_NEW_CONSOLE)
+
+    def _run_report(self, title, fn):
+        if not self.client:
+            return
+        try:
+            out = fn()
+        except GitError as e:
+            QMessageBox.critical(self, f"{title} 실패", str(e))
+            return
+        TextDialog(self, title, (out or "").strip() or "문제 없음").exec()
+
+    def _toggle_untracked(self, on):
+        GitClient.show_untracked = on
+        self.settings.setValue("show_untracked", on)
+        self.refresh()
 
     # --------------------------------------------------------- log actions
     def _log_selection(self, *_):
