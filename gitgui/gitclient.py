@@ -500,9 +500,13 @@ class GitClient:
         return self._run("branch", "-m", old, new)
 
     # ---------------------------------------------------------- integrate
-    def merge(self, ref: str, no_ff=False, ff_only=False, no_commit=False):
+    def merge(self, ref: str, no_ff=False, ff_only=False, no_commit=False, squash=False):
         """no_commit=True: 결과를 작업 트리/스테이지에만 반영하고 커밋은 나중에
-        (MERGE_HEAD 가 남아 다음 커밋이 머지 커밋이 된다)."""
+        (MERGE_HEAD 가 남아 다음 커밋이 머지 커밋이 된다).
+        squash=True: 상대 브랜치 변경 전체를 스테이지에만 올린다(MERGE_HEAD 없음 —
+        다음 커밋은 부모 1개짜리 일반 커밋, 브랜치 이력은 이어지지 않음)."""
+        if squash:
+            return self._run("merge", "--squash", ref)
         args = ["merge", ref]
         if no_ff:
             args.insert(1, "--no-ff")
@@ -611,12 +615,26 @@ class GitClient:
         return self._run_streaming(*args, on_progress=on_progress)
 
     # ---------------------------------------------------------------- misc
-    def current_operation(self) -> str:
-        """진행 중인 merge/rebase/cherry-pick 이 있으면 그 이름을 돌려준다."""
+    def _git_dir(self) -> str:
         gd = self._run("rev-parse", "--git-dir", check=False).strip()
         if not gd:
             return ""
-        gd = os.path.join(self.workdir, gd) if not os.path.isabs(gd) else gd
+        return os.path.join(self.workdir, gd) if not os.path.isabs(gd) else gd
+
+    def squash_message(self) -> str:
+        """merge --squash 가 만들어 둔 SQUASH_MSG(합쳐진 커밋 목록). 없으면 빈 문자열."""
+        gd = self._git_dir()
+        try:
+            with open(os.path.join(gd, "SQUASH_MSG"), encoding="utf-8", errors="replace") as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+
+    def current_operation(self) -> str:
+        """진행 중인 merge/rebase/cherry-pick 이 있으면 그 이름을 돌려준다."""
+        gd = self._git_dir()
+        if not gd:
+            return ""
         if os.path.exists(os.path.join(gd, "MERGE_HEAD")):
             return "merge"
         if os.path.exists(os.path.join(gd, "rebase-merge")) or os.path.exists(os.path.join(gd, "rebase-apply")):

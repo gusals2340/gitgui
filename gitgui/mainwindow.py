@@ -794,12 +794,15 @@ class MainWindow(QMainWindow):
         self.amend_cb.setChecked(False)
         self.refresh()
 
-    def _do(self, fn):
+    def _do(self, fn) -> bool:
+        ok = True
         try:
             fn()
         except GitError as e:
+            ok = False
             QMessageBox.critical(self, "git 오류", str(e))
         self.refresh()
+        return ok
 
     # --------------------------------------------------------- 진행 중 작업 배너
     def _op_continue(self):
@@ -1207,9 +1210,12 @@ class MainWindow(QMainWindow):
         box.setInformativeText(
             "충돌이 없으면 바로 머지 커밋을 만들 수 있습니다.\n"
             "또는 작업 트리에만 머지해 두고, 결과를 확인한 뒤 나중에 직접 커밋할 수 있습니다"
-            "(커밋하면 머지 커밋이 됩니다).")
+            "(커밋하면 머지 커밋이 됩니다).\n"
+            "스쿼시는 상대쪽 커밋 여러 개를 한 덩어리 변경으로 스테이지에 올려,\n"
+            "직접 커밋할 때 일반 커밋 하나로 남깁니다(머지 이력은 남지 않음).")
         commit_btn = box.addButton("머지 커밋 만들기", QMessageBox.AcceptRole)
         wt_btn = box.addButton("작업 트리에만 머지", QMessageBox.ActionRole)
+        squash_btn = box.addButton("스쿼시(한 커밋으로 합치기)", QMessageBox.ActionRole)
         box.addButton("취소", QMessageBox.RejectRole)
         box.setDefaultButton(commit_btn)
         box.exec()
@@ -1218,6 +1224,15 @@ class MainWindow(QMainWindow):
             self._do(lambda: self.client.merge(ref, no_ff=True))
         elif clicked is wt_btn:
             self._do(lambda: self.client.merge(ref, no_ff=True, no_commit=True))
+        elif clicked is squash_btn:
+            ok = self._do(lambda: self.client.merge(ref, squash=True))
+            # 충돌이 나도 SQUASH_MSG 는 만들어지므로 메시지는 채워 둔다(충돌 해결 후 커밋)
+            msg = self.client.squash_message()
+            if msg and not self.commit_msg.toPlainText().strip():
+                self.commit_msg.setPlainText(msg)
+            if ok:
+                self.statusBar().showMessage(
+                    "스쿼시: 변경을 스테이지에 올렸습니다 — 작업 트리 행에서 메시지 확인 후 커밋하세요", 6000)
 
     def _rebase_onto_commit(self, c: Commit):
         if QMessageBox.question(self, "리베이스",
