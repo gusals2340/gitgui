@@ -367,7 +367,10 @@ class GitClient:
         모호하다며 에러를 내고 커밋을 하나도 못 돌려준다 — 그래프가 통째로
         안 보이는 버그였다. 뒤에 "--" 를 붙여 전부 revision 이라고 못박는다.
         """
-        args = ["log", f"--pretty=format:{self._LOG_FMT}", f"-n{limit}", "--date-order"]
+        # --decorate=full: %D 를 refs/heads/…, refs/remotes/… 로 받아야 "feature/a" 같은
+        # 슬래시 있는 로컬 브랜치를 원격으로 잘못 분류하지 않는다(_parse_refs).
+        args = ["log", f"--pretty=format:{self._LOG_FMT}", f"-n{limit}", "--date-order",
+                "--decorate=full"]
         if refs is None:
             args.append("--all")
         elif refs:

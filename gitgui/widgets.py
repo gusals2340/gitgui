@@ -1418,42 +1418,56 @@ class GraphDelegate(QStyledItemDelegate):
             painter.drawText(x + 5, midy + fm.ascent() // 2 - 1, label)
             painter.setFont(option.font)
             x += w + 4
-        refs = [(_ref_label(n, k), k) for n, k in _parse_refs(commit.refs)]
-        # 배지가 많아 메시지 칸을 다 먹지 않도록, 메시지 자리(행 폭의 40%, 최소
-        # 160px)를 남기고 그 안에 들어가는 만큼만 그린 뒤 나머지는 "+N개 더" 하나로
-        # 접는다. 접힌 이름은 행에 마우스를 올리면 툴팁으로 보인다(helpEvent).
-        limit = r.right() - max(160, int(r.width() * 0.4))
-        more_w = fm.horizontalAdvance("+99개 더") + 10
-        self._hidden_refs.pop(index.row(), None)
-        for i, (label, kind) in enumerate(refs):
+        def badge(x, label, kind):
             w = fm.horizontalAdvance(label) + 10
-            reserve = more_w + 4 if i < len(refs) - 1 else 0
-            if i > 0 and x + w + reserve > limit:   # 첫 배지(보통 현재 브랜치)는 항상 그림
-                hidden = refs[i:]
-                self._hidden_refs[index.row()] = [lb for lb, _k in hidden]
-                label = f"+{len(hidden)}개 더"
-                w = fm.horizontalAdvance(label) + 10
+            if kind == "more":
                 painter.setBrush(QColor("#fff3e0"))
                 painter.setPen(QPen(QColor("#e65100")))
-                painter.drawRoundedRect(x, r.top() + 3, w, r.height() - 6, 3, 3)
-                painter.setPen(QPen(QColor("#bf360c")))
-                painter.drawText(x + 5, midy + fm.ascent() // 2 - 1, label)
-                x += w + 4
-                break
-            bg = {"head": "#ffd54f", "local": "#c8e6c9",
-                  "remote": "#bbdefb", "tag": "#e1bee7"}.get(kind, "#eceff1")
-            painter.setBrush(QColor(bg))
-            pen = QPen(QColor("#90a4ae"))
-            if kind == "remote_head":
-                pen.setStyle(Qt.DashLine)
-            painter.setPen(pen)
+            else:
+                bg = {"head": "#ffd54f", "local": "#c8e6c9",
+                      "remote": "#bbdefb", "tag": "#e1bee7"}.get(kind, "#eceff1")
+                painter.setBrush(QColor(bg))
+                pen = QPen(QColor("#f57f17"), 2) if kind == "head" else QPen(QColor("#90a4ae"))
+                if kind == "remote_head":
+                    pen.setStyle(Qt.DashLine)
+                painter.setPen(pen)
             painter.drawRoundedRect(x, r.top() + 3, w, r.height() - 6, 3, 3)
-            painter.setPen(QPen(QColor("#263238")))
+            painter.setPen(QPen(QColor("#bf360c" if kind == "more" else "#263238")))
             painter.drawText(x + 5, midy + fm.ascent() // 2 - 1, label)
-            x += w + 4
+            return x + w + 4
+
+        refs = [(_ref_label(n, k), k) for n, k in _parse_refs(commit.refs)]
+        # HEAD(현재 체크아웃) 와 origin/HEAD 배지는 칸이 모자라도 절대 접지 않는다.
+        # HEAD 는 맨 앞, origin/HEAD 는 맨 뒤에 고정하고, 나머지 브랜치/태그만 메시지
+        # 자리(행 폭의 25%, 최소 120px)와 뒤에 고정할 배지 폭을 뺀 칸에 들어가는 만큼
+        # 그린 뒤 "+N개 더" 로 접는다(접힌 이름은 툴팁, helpEvent). 메시지는 남은 칸에서 "…" 로 잘림.
+        tail = [ref for ref in refs if ref[1] == "remote_head"]
+        body = [ref for ref in refs if ref[1] == "head"] + \
+               [ref for ref in refs if ref[1] not in ("head", "remote_head")]
+        tail_w = sum(fm.horizontalAdvance(lb) + 14 for lb, _k in tail)
+        # 칼럼이 화면보다 넓으면 메시지가 "…" 없이 화면 끝에서 잘렸다 — 실제로
+        # 보이는 오른쪽 끝(뷰포트)까지만 쓴다.
+        right = r.right()
+        if option.widget is not None and hasattr(option.widget, "viewport"):
+            right = min(right, option.widget.viewport().rect().right())
+        limit = right - max(120, int((right - r.left()) * 0.25)) - tail_w
+        more_w = fm.horizontalAdvance("+99개 더") + 10
+        self._hidden_refs.pop(index.row(), None)
+        for i, (label, kind) in enumerate(body):
+            w = fm.horizontalAdvance(label) + 10
+            reserve = more_w + 4 if i < len(body) - 1 else 0
+            # HEAD 는 항상, HEAD 가 없으면 첫 배지 하나는 항상 그림
+            if kind != "head" and i > 0 and x + w + reserve > limit:
+                hidden = body[i:]
+                self._hidden_refs[index.row()] = [lb for lb, _k in hidden]
+                x = badge(x, f"+{len(hidden)}개 더", "more")
+                break
+            x = badge(x, label, kind)
+        for label, kind in tail:
+            x = badge(x, label, kind)
 
         painter.setPen(QPen(text_color))
-        msg_rect = r.adjusted(x - r.left() + 2, 0, -4, 0)
+        msg_rect = r.adjusted(x - r.left() + 2, 0, right - r.right() - 4, 0)
         elided = fm.elidedText(commit.subject, Qt.ElideRight, msg_rect.width())
         painter.drawText(msg_rect, Qt.AlignVCenter | Qt.AlignLeft, elided)
         painter.restore()
@@ -1474,10 +1488,14 @@ def _ref_label(name: str, kind: str) -> str:
     # 배지는 색만 다르고 글자로는 구분이 안 됐다 — "로컬이면 로컬이라고
     # 옆에 붙이라"는 지적대로 글자를 덧붙인다(색만으로 구분 금지).
     # origin/HEAD 는 체크아웃할 브랜치가 아니므로 회색 + 점선 테두리 + 글자로 구분.
-    if kind in ("head", "local"):
+    # HEAD 는 노란색만으로는 "지금 체크아웃된 곳"인지 안 보인다는 지적대로 글자로 명시.
+    if kind == "head":
+        # HEAD 는 늘 로컬 브랜치를 가리키므로 "(로컬)" 은 빼서 배지 폭을 아낀다
+        return "HEAD (분리됨)" if name == "HEAD" else f"HEAD → {name}"
+    if kind == "local":
         return f"{name} (로컬)"
     if kind == "remote_head":
-        return f"{name} (원격 기본 브랜치 표시)"
+        return f"{name} (원격 기본)"
     return name
 
 
@@ -1490,6 +1508,22 @@ def _parse_refs(decoration: str):
         raw = raw.strip()
         if not raw:
             continue
+        # --decorate=full 형식: 접두어로 종류를 정확히 안다
+        is_head = raw.startswith("HEAD -> ")
+        full = raw[8:] if is_head else raw
+        if full.startswith("refs/heads/"):
+            out.append((full[11:], "head" if is_head else "local"))
+            continue
+        if full.startswith("refs/remotes/"):
+            name = full[13:]
+            out.append((name, "remote_head" if name.endswith("/HEAD") else "remote"))
+            continue
+        if full.startswith("tag: refs/tags/"):
+            out.append((full[15:], "tag"))
+            continue
+        if full.startswith("refs/"):    # refs/stash 등 브랜치가 아닌 것
+            continue
+        # 짧은 형식(예전 호출/테스트용): 슬래시로 원격을 추정
         if raw.startswith("HEAD -> "):
             out.append((raw[8:], "head"))
         elif raw == "HEAD":
