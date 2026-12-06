@@ -398,10 +398,9 @@ class MainWindow(QMainWindow):
     def _populate_repo_list(self, recents, current: str):
         self.repo_list.clear()
         for path in recents:
-            name = os.path.basename(path.rstrip("\\/")) or path
-            it = QListWidgetItem(name)
+            color, tip, branch = self._repo_status_dot(path)
+            it = QListWidgetItem(self._repo_label(path, branch))
             it.setData(Qt.UserRole, path)
-            color, tip = self._repo_status_dot(path)
             it.setIcon(self._dot_icon(color))
             it.setToolTip(f"{path}\n{tip}")
             if os.path.normcase(path) == os.path.normcase(current):
@@ -424,19 +423,35 @@ class MainWindow(QMainWindow):
         return QIcon(pix)
 
     @staticmethod
+    def _repo_label(path: str, branch: str) -> str:
+        """목록 표시 이름: "저장소이름 (체크아웃된 브랜치)"."""
+        name = os.path.basename(path.rstrip("\\/")) or path
+        return f"{name} ({branch})" if branch else name
+
+    def _update_current_repo_label(self, branch: str):
+        """새로고침(체크아웃 등) 뒤 목록의 현재 저장소 항목 브랜치명을 갱신."""
+        cur = os.path.normcase(self.client.workdir)
+        for i in range(self.repo_list.count()):
+            it = self.repo_list.item(i)
+            path = it.data(Qt.UserRole)
+            if os.path.normcase(path) == cur:
+                it.setText(self._repo_label(path, branch))
+
+    @staticmethod
     def _repo_status_dot(path: str) -> tuple:
-        """최근 저장소 목록의 상태 표시: 닫힘(경로 없음)/변경 있음/동기화 필요/정상."""
+        """최근 저장소 목록의 상태 표시: (색, 설명, 체크아웃된 브랜치).
+        닫힘(경로 없음)/변경 있음/동기화 필요/정상."""
         if not os.path.isdir(path):
-            return "#9e9e9e", "경로를 찾을 수 없음 (닫힘)"
+            return "#9e9e9e", "경로를 찾을 수 없음 (닫힘)", ""
         try:
             st = GitClient(path).status()
         except (GitError, OSError):
-            return "#9e9e9e", "git 저장소가 아님"
+            return "#9e9e9e", "git 저장소가 아님", ""
         if st.unstaged or st.staged or st.conflicts:
-            return "#fb8c00", "커밋되지 않은 변경 있음"
+            return "#fb8c00", "커밋되지 않은 변경 있음", st.branch
         if st.ahead or st.behind:
-            return "#1e88e5", f"동기화 필요 (↑{st.ahead} ↓{st.behind})"
-        return "#43a047", "정상 (최신, 변경 없음)"
+            return "#1e88e5", f"동기화 필요 (↑{st.ahead} ↓{st.behind})", st.branch
+        return "#43a047", "정상 (최신, 변경 없음)", st.branch
 
     def _repo_list_clicked(self, item: QListWidgetItem):
         path = item.data(Qt.UserRole)
@@ -471,6 +486,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "git 오류", str(e))
             return
 
+        self._update_current_repo_label(st.branch)
         self.unstaged_model.set_items(st.unstaged + st.conflicts)
         self.staged_model.set_items(st.staged)
 
