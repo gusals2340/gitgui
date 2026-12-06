@@ -878,7 +878,11 @@ class MainWindow(QMainWindow):
             st = self.client.status()
             refs = self.client.refs()
             stashes = self.client.stashes()
-            commits = self.client.log(refs=self._checked_ref_names(refs))
+            names = self._checked_ref_names(refs)
+            # 브랜치를 전부 체크 해제했으면 그래프를 비운다. log(refs=[]) 는 HEAD 를
+            # 보여주므로 그대로 부르면 체크를 다 꺼도 현재 브랜치 커밋이 남는다.
+            all_off = not names and any(r.kind in ("local", "remote") for r in refs)
+            commits = [] if all_off else self.client.log(refs=names)
             op = self.client.current_operation()
         except GitError as e:
             QMessageBox.critical(self, "git 오류", str(e))
