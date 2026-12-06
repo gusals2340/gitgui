@@ -1016,10 +1016,19 @@ class GraphDelegate(QStyledItemDelegate):
             # 원격 배지는 이름에 "origin/..." 이 붙어 로컬과 구분되지만, 로컬/HEAD
             # 배지는 색만 다르고 글자로는 구분이 안 됐다 — "로컬이면 로컬이라고
             # 옆에 붙이라"는 지적대로 글자를 덧붙인다(색만으로 구분 금지).
-            label = f"{name} (로컬)" if kind in ("head", "local") else name
+            # origin/HEAD 는 체크아웃할 브랜치가 아니므로 회색 + 점선 테두리 + 글자로 구분.
+            if kind in ("head", "local"):
+                label = f"{name} (로컬)"
+            elif kind == "remote_head":
+                label = f"{name} (원격 기본 브랜치 표시)"
+            else:
+                label = name
             w = fm.horizontalAdvance(label) + 10
             painter.setBrush(QColor(bg))
-            painter.setPen(QPen(QColor("#90a4ae")))
+            pen = QPen(QColor("#90a4ae"))
+            if kind == "remote_head":
+                pen.setStyle(Qt.DashLine)
+            painter.setPen(pen)
             painter.drawRoundedRect(x, r.top() + 3, w, r.height() - 6, 3, 3)
             painter.setPen(QPen(QColor("#263238")))
             painter.drawText(x + 5, midy + fm.ascent() // 2 - 1, label)
@@ -1050,6 +1059,9 @@ def _parse_refs(decoration: str):
             out.append(("HEAD", "head"))
         elif raw.startswith("tag: "):
             out.append((raw[5:], "tag"))
+        elif raw.endswith("/HEAD"):
+            # origin/HEAD: 브랜치가 아니라 "원격의 기본 브랜치"를 가리키는 별칭
+            out.append((raw, "remote_head"))
         elif "/" in raw:
             out.append((raw, "remote"))
         else:
