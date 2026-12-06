@@ -500,12 +500,16 @@ class GitClient:
         return self._run("branch", "-m", old, new)
 
     # ---------------------------------------------------------- integrate
-    def merge(self, ref: str, no_ff=False, ff_only=False):
+    def merge(self, ref: str, no_ff=False, ff_only=False, no_commit=False):
+        """no_commit=True: 결과를 작업 트리/스테이지에만 반영하고 커밋은 나중에
+        (MERGE_HEAD 가 남아 다음 커밋이 머지 커밋이 된다)."""
         args = ["merge", ref]
         if no_ff:
             args.insert(1, "--no-ff")
         if ff_only:
             args.insert(1, "--ff-only")
+        if no_commit:
+            args.insert(1, "--no-commit")
         return self._run(*args)
 
     def amend_message(self, message: str):

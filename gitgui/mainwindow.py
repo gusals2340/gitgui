@@ -966,7 +966,7 @@ class MainWindow(QMainWindow):
             r = payload
             if r.kind in ("local", "remote"):
                 menu.addAction("체크아웃", lambda: self._tree_double_clicked(item))
-                menu.addAction("현재 브랜치에 머지", lambda: self._do(lambda: self.client.merge(r.name)))
+                menu.addAction("현재 브랜치에 머지…", lambda: self._merge_ref(r.name, f"'{r.name}' 브랜치"))
                 menu.addAction("현재 브랜치를 여기로 리베이스",
                                lambda: self._do(lambda: self.client.rebase(r.name)))
             if r.kind == "local":
@@ -1192,10 +1192,32 @@ class MainWindow(QMainWindow):
     def _merge_commit(self, c: Commit):
         # 그 커밋에 브랜치가 있으면 브랜치 이름으로 머지(머지 커밋 메시지가 읽기 좋게)
         names = [n for n, k in _parse_refs(c.refs) if k in ("local", "remote")]
-        target = names[0] if names else c.hash
-        shown = target if names else c.short
-        if QMessageBox.question(self, "머지", f"현재 브랜치에 '{shown}' 을(를) 머지할까요?") == QMessageBox.Yes:
-            self._do(lambda: self.client.merge(target))
+        if names:
+            self._merge_ref(names[0], f"'{names[0]}' 브랜치")
+        else:
+            self._merge_ref(c.hash, f"커밋 {c.short}")
+
+    def _merge_ref(self, ref: str, shown: str):
+        """머지 방식 선택 창(브랜치 트리·커밋 메뉴 공용):
+        머지 커밋 만들기 / 작업 트리에만 머지(커밋은 나중에) / 취소."""
+        box = QMessageBox(self)
+        box.setWindowTitle("머지")
+        box.setIcon(QMessageBox.Question)
+        box.setText(f"<b>{html.escape(shown)}</b> 을(를) 현재 브랜치에 어떻게 머지할까요?")
+        box.setInformativeText(
+            "충돌이 없으면 바로 머지 커밋을 만들 수 있습니다.\n"
+            "또는 작업 트리에만 머지해 두고, 결과를 확인한 뒤 나중에 직접 커밋할 수 있습니다"
+            "(커밋하면 머지 커밋이 됩니다).")
+        commit_btn = box.addButton("머지 커밋 만들기", QMessageBox.AcceptRole)
+        wt_btn = box.addButton("작업 트리에만 머지", QMessageBox.ActionRole)
+        box.addButton("취소", QMessageBox.RejectRole)
+        box.setDefaultButton(commit_btn)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is commit_btn:
+            self._do(lambda: self.client.merge(ref, no_ff=True))
+        elif clicked is wt_btn:
+            self._do(lambda: self.client.merge(ref, no_ff=True, no_commit=True))
 
     def _rebase_onto_commit(self, c: Commit):
         if QMessageBox.question(self, "리베이스",
