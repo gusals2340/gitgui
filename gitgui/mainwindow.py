@@ -210,8 +210,11 @@ class MainWindow(QMainWindow):
 
         search_row = QHBoxLayout()
         self.log_search = QLineEdit()
-        self.log_search.setPlaceholderText("메시지/작성자/커밋 해시 검색 후 Enter…")
+        self.log_search.setPlaceholderText("메시지/작성자/커밋 해시 검색(입력하면 바로 찾음, Enter=다음)")
+        self.log_search.setClearButtonEnabled(True)   # 오른쪽 x 버튼으로 한 번에 지우기
         self.log_search.returnPressed.connect(lambda: self._log_search_step(1))
+        # 입력할 때마다 맨 위부터 첫 일치 커밋으로 바로 이동(실시간 검색)
+        self.log_search.textChanged.connect(lambda _t: self._log_search_step(1, from_top=True))
         search_row.addWidget(self.log_search)
         prev_btn = QPushButton("◀ 이전")
         prev_btn.clicked.connect(lambda: self._log_search_step(-1))
@@ -971,7 +974,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             "그래프에 없는 커밋입니다(브랜치 필터 또는 표시 개수 제한)", 4000)
 
-    def _log_search_step(self, direction: int):
+    def _log_search_step(self, direction: int, from_top: bool = False):
         text = self.log_search.text().strip().lower()
         if not text:
             return
@@ -979,7 +982,7 @@ class MainWindow(QMainWindow):
         if n == 0:
             return
         rows = self._selected_rows(self.log_view)
-        start = rows[0] if rows else -1
+        start = -1 if from_top or not rows else rows[0]
         for i in range(1, n + 1):
             row = (start + direction * i) % n
             c = self.log_model.commit_at(row)
