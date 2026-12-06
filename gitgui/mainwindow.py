@@ -1414,7 +1414,10 @@ class MainWindow(QMainWindow):
             if r.kind == "local":
                 menu.addSeparator()
                 menu.addAction("이름 변경…", lambda: self._rename_branch(r.name))
-                menu.addAction("삭제", lambda: self._delete_branch(r.name))
+                menu.addAction("브랜치 삭제…", lambda: self._delete_branch(r.name))
+            elif r.kind == "remote" and not r.name.endswith("/HEAD"):
+                menu.addSeparator()
+                menu.addAction("원격 브랜치 삭제…", lambda: self._delete_branch(r.name, "remote"))
             if r.kind == "tag":
                 menu.addAction("체크아웃(detached)", lambda: self._do(lambda: self.client.checkout(r.name)))
         elif kind == "stash":
@@ -1435,17 +1438,73 @@ class MainWindow(QMainWindow):
         if ok and new and new != old:
             self._do(lambda: self.client.rename_branch(old, new))
 
-    def _delete_branch(self, name):
-        if QMessageBox.question(self, "브랜치 삭제", f"'{name}' 을(를) 삭제할까요?") != QMessageBox.Yes:
+    def _delete_branch(self, name, kind="local"):
+        """브랜치 삭제 공용 핸들러(브랜치 트리 우클릭, 그래프 행 우클릭, 브랜치 메뉴).
+        로컬 브랜치는 로컬만 지울지, 짝이 되는 원격(origin) 브랜치까지 지울지 묻는다."""
+        if not self.client:
             return
+        if kind == "remote":
+            self._delete_remote_ref(name)
+            return
+        refs = self.client.refs()
+        me = next((r for r in refs if r.kind == "local" and r.name == name), None)
+        if me is None:
+            return
+        if me.is_head:
+            QMessageBox.information(self, "브랜치 삭제",
+                                    f"'{name}' 은(는) 지금 체크아웃된 브랜치라 삭제할 수 없습니다.\n"
+                                    "다른 브랜치로 체크아웃한 뒤 삭제하세요.")
+            return
+        remotes = {r.name for r in refs if r.kind == "remote"}
+        # 짝 원격 브랜치: 업스트림이 있으면 그것, 없으면 같은 이름의 origin/브랜치
+        remote = me.upstream if me.upstream in remotes else \
+            (f"origin/{name}" if f"origin/{name}" in remotes else "")
+
+        box = QMessageBox(self)
+        box.setWindowTitle("브랜치 삭제")
+        box.setIcon(QMessageBox.Warning)
+        text = f"로컬 브랜치 '{name}' 을(를) 삭제합니다."
+        if remote:
+            text += f"\n\n원격 브랜치 '{remote}' 도 같이 삭제할까요?\n(원격 삭제는 다른 사람에게도 반영되며 되돌리기 어렵습니다)"
+        else:
+            text += "\n\n(짝이 되는 원격 브랜치는 없습니다)"
+        box.setText(text)
+        local_btn = box.addButton("로컬만 삭제", QMessageBox.AcceptRole)
+        both_btn = box.addButton(f"로컬 + {remote} 삭제", QMessageBox.DestructiveRole) if remote else None
+        box.addButton("취소", QMessageBox.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked not in (local_btn, both_btn) or clicked is None:
+            return
+
         try:
             self.client.delete_branch(name)
         except GitError:
             if QMessageBox.question(self, "강제 삭제",
-                                    "머지되지 않은 브랜치입니다. 강제 삭제(-D)할까요?") == QMessageBox.Yes:
-                self._do(lambda: self.client.delete_branch(name, force=True))
+                                    "머지되지 않은 브랜치입니다. 강제 삭제(-D)할까요?") != QMessageBox.Yes:
+                self.refresh()
+                return    # 로컬을 안 지웠으면 원격도 건드리지 않음
+            if not self._do(lambda: self.client.delete_branch(name, force=True)):
                 return
-        self.refresh()
+        if clicked is both_btn:
+            r_name, r_branch = remote.split("/", 1)
+            self._async(lambda on_progress=None:
+                        self.client.delete_remote_branch(r_name, r_branch, on_progress=on_progress),
+                        "원격 브랜치 삭제")
+        else:
+            self.refresh()
+
+    def _delete_remote_ref(self, name):
+        """원격 브랜치(origin/x) 하나 삭제: 경고 후 push --delete(백그라운드)."""
+        if "/" not in name:
+            return
+        remote, branch = name.split("/", 1)
+        if QMessageBox.warning(self, "원격 브랜치 삭제",
+                               f"원격 '{remote}' 에서 '{branch}' 브랜치를 지웁니다. 되돌리기 어렵습니다.\n계속할까요?",
+                               QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self._async(lambda on_progress=None:
+                    self.client.delete_remote_branch(remote, branch, on_progress=on_progress), "원격 브랜치 삭제")
 
     def new_branch_here(self):
         if not self.client:
@@ -1521,15 +1580,8 @@ class MainWindow(QMainWindow):
         if not self.client:
             return
         name = self._pick("원격 브랜치 삭제", "삭제할 원격 브랜치:", self._ref_names("remote"))
-        if not name or "/" not in name:
-            return
-        remote, branch = name.split("/", 1)
-        if QMessageBox.warning(self, "원격 브랜치 삭제",
-                               f"원격 '{remote}' 에서 '{branch}' 브랜치를 지웁니다. 되돌리기 어렵습니다.\n계속할까요?",
-                               QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-            return
-        self._async(lambda on_progress=None:
-                    self.client.delete_remote_branch(remote, branch, on_progress=on_progress), "원격 브랜치 삭제")
+        if name:
+            self._delete_remote_ref(name)
 
     def _selected_worktree_paths(self):
         """작업 트리 탭에서 선택된 파일(스테이지 안 된 쪽 + 된 쪽)."""
@@ -1750,6 +1802,15 @@ class MainWindow(QMainWindow):
             act, only_head = item
             act.setEnabled(not only_head or is_head)
             menu.addAction(act)
+        # 이 커밋에 붙은 브랜치 삭제(브랜치마다 한 줄). 지금 체크아웃된 브랜치(HEAD)와
+        # origin/HEAD 별칭은 지울 수 없으니 뺀다.
+        branches = [(n, k) for n, k in _parse_refs(c.refs) if k in ("local", "remote")]
+        if branches:
+            menu.addSeparator()
+            sub = menu.addMenu("브랜치 삭제")
+            for n, k in branches:
+                label = f"{n} (로컬)…" if k == "local" else f"{n} (원격)…"
+                sub.addAction(label, lambda n=n, k=k: self._delete_branch(n, k))
         menu.exec(self.log_view.viewport().mapToGlobal(pos))
 
     def _build_commit_actions(self):
