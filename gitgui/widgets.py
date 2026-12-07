@@ -244,7 +244,7 @@ class _DiffPane(QPlainTextEdit):
         self.setLineWrapMode(QPlainTextEdit.NoWrap)
         f = theme.mono_font()
         self.setFont(f)
-        self._nav_highlight = None   # (start_row, end_row) — 테두리로 감싸 강조할 범위
+        self._nav_highlight = None   # [(start_row, end_row), ...] — 이전/다음 변경으로 강조할, 실제로 바뀐 줄 묶음
         self._hunks: list = []       # [(start_row, end_row, ndel, nadd, patch), ...]
         self._interactive = interactive
         self._side = "L"             # "L"=왼쪽(이전, '-' 줄) / "R"=오른쪽(이후, '+' 줄)
@@ -351,24 +351,22 @@ class _DiffPane(QPlainTextEdit):
         super().paintEvent(event)
         if self._nav_highlight is None:
             return
-        start_no, end_no = self._nav_highlight
-        start = self.document().findBlockByNumber(start_no)
-        end = self.document().findBlockByNumber(end_no)
-        if not start.isValid() or not end.isValid():
-            return
-        top = int(self.blockBoundingGeometry(start).translated(self.contentOffset()).top())
-        bottom = int(self.blockBoundingGeometry(end).translated(self.contentOffset()).bottom())
-        if bottom < 0 or top > self.viewport().height():
-            return   # 강조한 헝크가 지금 화면 밖이면 그릴 필요 없음
-        pen_w = 3
-        rect = QRect(pen_w // 2, top + pen_w // 2,
-                    self.viewport().width() - pen_w, max(1, bottom - top - pen_w))
+        # 테두리는 글자를 침범해 읽기 어려웠다. 바뀐 줄 묶음마다 ① 옅은 포인트색 덮개(글자는 그대로 읽힘)
+        # ② 왼쪽 굵은 띠, 두 가지로만 표시한다. 바뀌지 않은 줄은 칠하지 않는다.
         painter = QPainter(self.viewport())
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        # 안을 채우면 글자가 가려 읽기 어렵다는 피드백 — 테두리만 그린다.
-        painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(theme.qc("diff_nav"), pen_w))
-        painter.drawRoundedRect(rect, 5, 5)
+        tint = QColor(theme.qc("diff_nav"))
+        tint.setAlpha(30)
+        for start_no, end_no in self._nav_highlight:
+            start = self.document().findBlockByNumber(start_no)
+            end = self.document().findBlockByNumber(end_no)
+            if not start.isValid() or not end.isValid():
+                continue
+            top = int(self.blockBoundingGeometry(start).translated(self.contentOffset()).top())
+            bottom = int(self.blockBoundingGeometry(end).translated(self.contentOffset()).bottom())
+            if bottom < 0 or top > self.viewport().height():
+                continue   # 지금 화면 밖이면 그릴 필요 없음
+            painter.fillRect(QRect(0, top, self.viewport().width(), bottom - top), tint)
+            painter.fillRect(QRect(0, top, 4, bottom - top), theme.qc("diff_nav"))
 
 
 class _DiffConnector(QWidget):
@@ -497,6 +495,7 @@ class SideBySideDiffView(QWidget):
         self.right.set_line_numbers(rnum)
         self._connector.set_groups(groups)
         self._hunks = hunks
+        self._change_groups = groups   # 이전/다음 변경 강조가 "실제로 바뀐 줄"만 칠하는 데 쓴다
         self._nav_index = -1
         for pane in (self.left, self.right):
             pane._hunks = hunks
@@ -696,8 +695,11 @@ class SideBySideDiffView(QWidget):
         self.left.centerCursor()   # 스크롤 동기화로 right 도 같이 움직인다
         self.left.horizontalScrollBar().setValue(0)
         self.right.horizontalScrollBar().setValue(0)
-        self.left._nav_highlight = (start_row, end_row)
-        self.right._nav_highlight = (start_row, end_row)
+        # 헝크 전체(@@ 머리글·바뀌지 않은 앞뒤 줄 포함)가 아니라, 그 안에서 실제로 바뀐 줄 묶음만 강조한다.
+        ranges = [(gs, gs + max(nd, na) - 1) for gs, nd, na in getattr(self, "_change_groups", [])
+                  if start_row <= gs <= end_row]
+        self.left._nav_highlight = ranges or [(start_row, end_row)]
+        self.right._nav_highlight = ranges or [(start_row, end_row)]
         self.left.viewport().update()
         self.right.viewport().update()
 

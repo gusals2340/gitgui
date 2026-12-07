@@ -1316,6 +1316,20 @@ class MainWindow(QMainWindow):
         paths = self.staged_model.paths(self._selected_rows(self.staged_view))
         self._do(lambda: self.client.unstage(paths))
 
+    def commit_selected(self):
+        """변경됨 목록에서 고른 파일만 바로 커밋한다(메시지를 묻고, 다른 스테이지 파일은 건드리지 않음)."""
+        paths = self.unstaged_model.paths(self._selected_rows(self.unstaged_view))
+        if not paths:
+            return
+        msg, ok = QInputDialog.getMultiLineText(
+            self, tr("선택한 파일 커밋"), tr(f"커밋 메시지 (파일 {len(paths)}개):\n") + "\n".join(paths[:8]) +
+            ("\n…" if len(paths) > 8 else ""), self.commit_msg.toPlainText())
+        msg = msg.strip()
+        if not ok or not msg:
+            return
+        if self._do(lambda: self.client.commit_paths(msg, paths), tr("커밋")):
+            self.commit_msg.clear()
+
     def discard_selected(self):
         paths = self.unstaged_model.paths(self._selected_rows(self.unstaged_view))
         if not paths:
@@ -1397,6 +1411,7 @@ class MainWindow(QMainWindow):
         # 작업 트리 목록(변경됨/스테이지됨)에서는 기본 동작을 맨 위에 둔다. 선택한 파일 전부에 적용된다.
         if view is self.unstaged_view:
             menu.addAction(tr("스테이지에 올리기  (Ctrl+T)"), self.stage_selected)
+            menu.addAction(tr("이 파일만 커밋…"), self.commit_selected)
             menu.addAction(tr("되돌리기(변경 버림)…"), self.discard_selected)
             menu.addSeparator()
         elif view is self.staged_view:

@@ -427,4 +427,7 @@ EN.update({
     "작업 트리": "Working tree",
     "{} (원격)": "{} (remote)",
     "목록 상태 다시 읽기": "Reload list status",
+    "이 파일만 커밋…": "Commit only this file…",
+    "선택한 파일 커밋": "Commit selected files",
+    "커밋 메시지 (파일 {}개):\n": "Commit message ({} files):\n",
 })

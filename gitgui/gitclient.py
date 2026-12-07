@@ -669,6 +669,11 @@ class GitClient:
             args.append("--amend")
         return self._run(*args)
 
+    def commit_paths(self, message: str, paths) -> str:
+        """지정한 파일만 커밋한다(스테이지에 올린 다른 파일은 그대로 남김). 추적 안 하는 새 파일·삭제도 포함."""
+        self.stage(paths)
+        return self._run("commit", "--only", "-m", message, "--", *paths)
+
     def last_commit_message(self) -> str:
         return self.commit_message("HEAD")
 
