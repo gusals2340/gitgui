@@ -33,6 +33,14 @@ chroot 로 만들어 그 안에서 돌린다. 가상머신이 아니라서 메�
 - 앱 안의 git 은 20.04 의 git 2.25 이다(14.04 의 1.9.1 이 아님).
 - 도구 메뉴의 "탐색기에서 열기"·"터미널(cmd) 열기"는 Windows 전용이라 리눅스에서는 동작하지 않는다.
 
+## 화면 미리보기
+
+보기 메뉴에서 라이트/다크 테마를 바꿀 수 있다(선택은 저장된다).
+
+| 라이트 | 다크 |
+|---|---|
+| ![라이트 테마](docs/images/ui_light.png) | ![다크 테마](docs/images/ui_dark.png) |
+
 ## 화면 구성
 
 ```
@@ -134,6 +142,7 @@ gitgui/
   app.py              QApplication 부트스트랩
   gitclient.py        git subprocess 래퍼 + dataclass (GitClient / Commit / Ref / RepoStatus …)
   models.py           Qt 모델 + 커밋 그래프 레인 계산(build_graph)
+  theme.py            디자인 기준값: 색·글꼴·강조 규칙·전체 스타일시트(색/글꼴은 여기서만 정한다)
   widgets.py          DiffPanel(나란히 보기 diff) · GraphDelegate(그래프 컬럼 페인팅)
   workers.py          fetch/pull/push 등 비동기 실행 헬퍼
   mainwindow.py       레이아웃 · 액션 · 이벤트 배선

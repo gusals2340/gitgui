@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QToolButton, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
+from . import theme
 from .gitclient import Cancelled, Commit, GitClient, GitError
 from .models import FileChangeModel, LogModel
 from .widgets import (CheckListDialog, CheckoutDialog, CloneDialog, ConflictResolveDialog,
@@ -30,25 +31,6 @@ from .widgets import (CheckListDialog, CheckoutDialog, CloneDialog, ConflictReso
                       ProgressDialog, RemoteManagerDialog, RepoSettingsDialog, TextDialog,
                       WorktreeAddDialog, _parse_refs, action_icon, avatar_pixmap)
 from .workers import run_async, run_blocking
-
-
-def _dark_palette() -> QPalette:
-    p = QPalette()
-    p.setColor(QPalette.ColorRole.Window, QColor(45, 45, 45))
-    p.setColor(QPalette.ColorRole.WindowText, QColor(220, 220, 220))
-    p.setColor(QPalette.ColorRole.Base, QColor(30, 30, 30))
-    p.setColor(QPalette.ColorRole.AlternateBase, QColor(45, 45, 45))
-    p.setColor(QPalette.ColorRole.ToolTipBase, QColor(220, 220, 220))
-    p.setColor(QPalette.ColorRole.ToolTipText, QColor(220, 220, 220))
-    p.setColor(QPalette.ColorRole.Text, QColor(220, 220, 220))
-    p.setColor(QPalette.ColorRole.Button, QColor(53, 53, 53))
-    p.setColor(QPalette.ColorRole.ButtonText, QColor(220, 220, 220))
-    p.setColor(QPalette.ColorRole.BrightText, QColor(255, 80, 80))
-    p.setColor(QPalette.ColorRole.Highlight, QColor(42, 130, 218))
-    p.setColor(QPalette.ColorRole.HighlightedText, QColor(0, 0, 0))
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, QColor(120, 120, 120))
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor(120, 120, 120))
-    return p
 
 
 class MainWindow(QMainWindow):
@@ -74,16 +56,15 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- theme
     def _apply_theme(self, name: str):
-        app = QApplication.instance()
-        # Qt 6.5+ 는 OS가 다크 모드면 네이티브 스타일이 팔레트를 계속 다크로
-        # 되돌리려 한다. styleHints 로 의도한 색상 스킴을 명시해 그 동기화를 끈다.
-        hints = app.styleHints()
-        if hasattr(hints, "setColorScheme"):
-            hints.setColorScheme(Qt.ColorScheme.Dark if name == "dark" else Qt.ColorScheme.Light)
-        app.setStyle(QStyleFactory.create("Fusion"))
-        app.setPalette(_dark_palette() if name == "dark" else app.style().standardPalette())
-        self._theme = name
-        self.settings.setValue("theme", name)
+        theme.apply(name)   # 색·글꼴·스타일시트는 theme.py 한 곳에서만 정한다
+        self._theme = theme.name()
+        self.settings.setValue("theme", self._theme)
+        # 이미 그려진 목록(저장소 점·그래프 등)이 새 색으로 다시 그려지게 한다.
+        if hasattr(self, "log_view"):
+            for w in (self.log_view, self.repo_list, self.tree):
+                w.viewport().update()
+            if self.client:
+                self.refresh()
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self):
@@ -149,7 +130,8 @@ class MainWindow(QMainWindow):
 
         # --- 진행중 작업 배너(충돌 해결 후 계속/건너뛰기/중단) ---
         self.op_banner = QWidget()
-        self.op_banner.setStyleSheet("background:#fff3cd;color:#7a5c00;")
+        self.op_banner.setObjectName("opBanner")   # 색 띠 + 글자(경고)는 theme.py 스타일시트가 입힘
+        self.op_banner.setAttribute(Qt.WA_StyledBackground, True)
         op_lay = QHBoxLayout(self.op_banner)
         op_lay.setContentsMargins(8, 2, 4, 2)
         self.op_label = QLabel()
@@ -327,7 +309,9 @@ class MainWindow(QMainWindow):
         lay = QVBoxLayout(w)
         lay.setContentsMargins(2, 2, 2, 2)
         lay.setSpacing(2)
-        lay.addWidget(QLabel("<b>%s</b>" % title))
+        head = QLabel(title)
+        head.setProperty("role", "heading")   # 굵게 + 포인트색 밑줄(theme.py 강조 규칙 1)
+        lay.addWidget(head)
         lay.addWidget(widget)
         return w
 
@@ -763,7 +747,7 @@ class MainWindow(QMainWindow):
             ok, res = run_blocking(self, work, "저장소 상태 읽는 중", use_step=True)
             if ok:
                 cache.update(res)
-        unknown = ("#9e9e9e", "상태를 읽지 못함", "")
+        unknown = ("text_muted", "상태를 읽지 못함", "")
         return {p: cache.get(os.path.normcase(p), unknown) for p in paths}
 
     def _populate_repo_list(self, recents, current: str, use_cache: bool = False):
@@ -777,10 +761,10 @@ class MainWindow(QMainWindow):
         self.repo_list.clear()
 
         def add_repo(path, indent=""):
-            color, tip, branch = status[path]
+            color_key, tip, branch = status[path]   # 색은 이름표로 들고 있다가 그릴 때 현재 테마 색으로
             it = QListWidgetItem(indent + self._repo_label(path, branch))
             it.setData(Qt.UserRole, path)
-            it.setIcon(self._dot_icon(color))
+            it.setIcon(self._dot_icon(theme.c(color_key)))
             it.setToolTip(f"{path}\n{tip}")
             if current and os.path.normcase(path) == os.path.normcase(current):
                 f = it.font()
@@ -799,7 +783,7 @@ class MainWindow(QMainWindow):
             f = head.font()
             f.setBold(True)
             head.setFont(f)
-            head.setForeground(QColor("#5c6bc0"))
+            head.setForeground(theme.qc("accent"))
             self.repo_list.addItem(head)
             for path in paths:
                 add_repo(path, "    ")
@@ -885,7 +869,7 @@ class MainWindow(QMainWindow):
     def _update_current_repo_label(self, st):
         """새로고침(체크아웃 등) 뒤 목록의 현재 저장소 항목의 브랜치명·상태 점을 갱신."""
         status = self._status_dot_of(st)
-        color, tip, branch = status
+        color_key, tip, branch = status
         cur = os.path.normcase(self.client.workdir)
         self._repo_status_cache[cur] = status
         for i in range(self.repo_list.count()):
@@ -894,28 +878,29 @@ class MainWindow(QMainWindow):
             if path and os.path.normcase(path) == cur:
                 indent = it.text()[:len(it.text()) - len(it.text().lstrip())]
                 it.setText(indent + self._repo_label(path, branch))
-                it.setIcon(self._dot_icon(color))
+                it.setIcon(self._dot_icon(theme.c(color_key)))
                 it.setToolTip(f"{path}\n{tip}")
 
     @staticmethod
     def _status_dot_of(st) -> tuple:
-        """상태 → (색, 설명, 체크아웃된 브랜치). 변경 있음/동기화 필요/정상."""
+        """상태 → (색 이름표, 설명, 체크아웃된 브랜치). 변경 있음/동기화 필요/정상.
+        색 이름표는 theme.c() 로 현재 테마 색을 얻는다(테마를 바꿔도 캐시가 틀리지 않게)."""
         if st.unstaged or st.staged or st.conflicts:
-            return "#fb8c00", "커밋되지 않은 변경 있음", st.branch
+            return "warning", "커밋되지 않은 변경 있음", st.branch
         if st.ahead or st.behind:
-            return "#1e88e5", f"동기화 필요 (↑{st.ahead} ↓{st.behind})", st.branch
-        return "#43a047", "정상 (최신, 변경 없음)", st.branch
+            return "accent", f"동기화 필요 (↑{st.ahead} ↓{st.behind})", st.branch
+        return "success", "정상 (최신, 변경 없음)", st.branch
 
     @staticmethod
     def _repo_status_dot(path: str) -> tuple:
         """최근 저장소 목록의 상태 표시: (색, 설명, 체크아웃된 브랜치).
         닫힘(경로 없음)/변경 있음/동기화 필요/정상. 백그라운드 스레드에서도 불린다."""
         if not os.path.isdir(path):
-            return "#9e9e9e", "경로를 찾을 수 없음 (닫힘)", ""
+            return "text_muted", "경로를 찾을 수 없음 (닫힘)", ""
         try:
             st = GitClient(path).status()
         except (GitError, OSError):
-            return "#9e9e9e", "git 저장소가 아님", ""
+            return "text_muted", "git 저장소가 아님", ""
         return MainWindow._status_dot_of(st)
 
     def _repo_list_clicked(self, item: QListWidgetItem):
@@ -1012,7 +997,9 @@ class MainWindow(QMainWindow):
         if st.upstream:
             up = f"  ⟶ {st.upstream}"
         else:
-            up = '  <span style="color:#d29922;font-weight:bold;">[로컬 전용 — 원격에 없음]</span>'
+            # 색 띠 + 글자를 함께 쓴다(강조 규칙 3)
+            up = (f'  <span style="color:{theme.c("warning")}; background-color:{theme.c("warning_soft")};'
+                  f' font-weight:bold;">&nbsp;로컬 전용 — 원격에 없음&nbsp;</span>')
         self.status_label.setText(
             f"브랜치: {st.branch}{up}  {' '.join(ab)}   "
             f"변경 {len(st.unstaged)} · 스테이지 {len(st.staged)} · 충돌 {len(st.conflicts)}")
@@ -1789,7 +1776,8 @@ class MainWindow(QMainWindow):
         """우측 상세 패널: 아바타 + (커밋/작성자/부모/자식을 회색 이름표와 값으로
         줄 맞춰 정렬) + 아래에 제목·본문 전체 메시지."""
         self.commit_avatar.setPixmap(avatar_pixmap(c.author_name, 56))
-        when = _dt.datetime.fromtimestamp(c.when).strftime("%Y-%m-%d %H:%M") if c.when else "?"
+        muted = theme.c("text_muted")
+        when =_dt.datetime.fromtimestamp(c.when).strftime("%Y-%m-%d %H:%M") if c.when else "?"
         parents = ", ".join(
             f'<a href="{p}">{p[:9]}</a>' for p in c.parents) or "(없음 — 첫 커밋)"
         children = self._children_of(c.hash)
@@ -1798,16 +1786,16 @@ class MainWindow(QMainWindow):
         ) or "(없음)"
         rows = [
             ("커밋", f'<a href="copy:{c.hash}">{c.hash[:9]}</a>'
-                     ' <span style="color:#9aa0a6">(클릭하면 전체 해시 복사)</span>'),
+                     f' <span style="color:{muted}">(클릭하면 전체 해시 복사)</span>'),
             ("작성자", f"<b>{html.escape(c.author_name)}</b> "
-                      f'<span style="color:#9aa0a6">&lt;{html.escape(c.author_email)}&gt;</span>'),
+                      f'<span style="color:{muted}">&lt;{html.escape(c.author_email)}&gt;</span>'),
             ("날짜", when),
             ("부모", parents),
             ("자식", kids),
         ]
         self.commit_detail_label.setText(
             '<table cellspacing="0" cellpadding="1">' + "".join(
-                f'<tr><td align="right" style="color:#9aa0a6; padding-right:8px">{k}</td>'
+                f'<tr><td align="right" style="color:{muted}; padding-right:8px">{k}</td>'
                 f"<td>{v}</td></tr>" for k, v in rows) + "</table>")
         try:
             msg = self.client.commit_message(c.hash)

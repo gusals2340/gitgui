@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog,
                                QTableWidget, QTableWidgetItem, QToolTip,
                                QVBoxLayout, QWidget)
 
+from . import theme
 from .gitclient import GitError
 
 # 레인 색상(8색 순환)
@@ -33,9 +34,9 @@ LANE_COLORS = [
 
 # 파일 상태 코드 -> (배경색, 기호). +(추가)/−(삭제)처럼 기호로도 구분되게 한다.
 _FILE_STATUS_STYLE = {
-    "A": ("#2ea043", "+"), "D": ("#f85149", "−"), "M": ("#d29922", "M"),
-    "R": ("#8957e5", "R"), "C": ("#8957e5", "C"), "T": ("#388bfd", "T"),
-    "?": ("#8b949e", "?"), "!": ("#8b949e", "!"), "U": ("#f85149", "!"),
+    "A": (theme.ICON["green"], "+"), "D": (theme.ICON["red"], "−"), "M": (theme.ICON["orange"], "M"),
+    "R": (theme.ICON["purple"], "R"), "C": (theme.ICON["purple"], "C"), "T": (theme.ICON["blue"], "T"),
+    "?": (theme.ICON["gray"], "?"), "!": (theme.ICON["gray"], "!"), "U": (theme.ICON["red"], "!"),
 }
 
 
@@ -60,8 +61,8 @@ def status_icon(code: str, size: int = 14) -> QIcon:
     return QIcon(pix)
 
 
-_AVATAR_COLORS = ["#5c6bc0", "#26a69a", "#ef5350", "#8d6e63", "#7e57c2",
-                 "#26c6da", "#66bb6a", "#ffa726", "#ec407a", "#789262"]
+_AVATAR_COLORS = ["#5b8def", "#2da44e", "#e5484d", "#c9803a", "#8957e5",
+                 "#1fa6b8", "#4fa66a", "#e8801a", "#d6479a", "#7a8b6f"]
 
 
 def avatar_pixmap(name: str, size: int = 40) -> QPixmap:
@@ -86,76 +87,75 @@ def avatar_pixmap(name: str, size: int = 40) -> QPixmap:
     return pix
 
 
-def _arrow(p: QPainter, x: float, y1: float, y2: float, color: str, w: float = 4):
-    """(x, y1) 에서 (x, y2) 로 가는 굵은 화살표(머리는 y2 쪽)."""
-    p.setPen(QPen(QColor(color), w, Qt.SolidLine, Qt.RoundCap))
-    head = 6 if y2 > y1 else -6
-    p.drawLine(QPointF(x, y1), QPointF(x, y2 - head))
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(color))
-    p.drawPolygon(QPolygonF([QPointF(x - 7, y2 - head), QPointF(x + 7, y2 - head), QPointF(x, y2 + head * 0.4)]))
-
-
-def _tray(p: QPainter, color: str = "#78909c"):
-    p.setPen(QPen(QColor(color), 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+def _stroke(p: QPainter, color: str, w: float = 2.6):
+    """아이콘 공통 선: 같은 굵기·둥근 끝·둥근 꺾임, 안쪽은 비움(선 아이콘 스타일)."""
+    p.setPen(QPen(QColor(color), w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     p.setBrush(Qt.NoBrush)
-    p.drawPolyline(QPolygonF([QPointF(4, 21), QPointF(4, 29), QPointF(28, 29), QPointF(28, 21)]))
 
 
-def _page(p: QPainter, fill: str = "#eceff1"):
-    p.setPen(QPen(QColor("#78909c"), 1.5))
-    p.setBrush(QColor(fill))
-    p.drawRoundedRect(QRect(7, 3, 18, 25), 2, 2)
+def _arrow(p: QPainter, x: float, y1: float, y2: float, color: str, w: float = 2.6):
+    """(x, y1) 에서 (x, y2) 로 가는 선 화살표(머리는 y2 쪽)."""
+    _stroke(p, color, w)
+    d = 5 if y2 > y1 else -5
+    p.drawLine(QPointF(x, y1), QPointF(x, y2))
+    p.drawPolyline(QPolygonF([QPointF(x - 5, y2 - d), QPointF(x, y2), QPointF(x + 5, y2 - d)]))
+
+
+def _tray(p: QPainter):
+    _stroke(p, theme.ICON["gray"])
+    p.drawPolyline(QPolygonF([QPointF(5, 20), QPointF(5, 27), QPointF(27, 27), QPointF(27, 20)]))
+
+
+def _page(p: QPainter):
+    _stroke(p, theme.ICON["gray"], 2.2)
+    p.drawRoundedRect(QRect(7, 3, 18, 25), 3, 3)
 
 
 def action_icon(kind: str, size: int = 32) -> QIcon:
-    """툴바 아이콘(외부 이미지 없이 직접 그림). 색으로 성격을 나누되 버튼 밑에 글자도 같이 쓴다.
+    """툴바 아이콘(외부 이미지 없이 직접 그림). 모두 같은 선 굵기·둥근 끝의 선 아이콘이고,
+    색으로 성격을 나누되 버튼 밑에 글자도 같이 쓴다.
     pull/fetch=받기(초록/파랑 ↓), push=보내기(주황 ↑), sync=둘 다, stage=＋, unstage=－,
     discard=되돌리기(빨강 ↺), stash_save/stash_apply=상자에 넣기/꺼내기."""
+    I = theme.ICON
     pix = QPixmap(32, 32)
     pix.fill(Qt.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.Antialiasing, True)
     if kind == "pull":
-        _tray(p); _arrow(p, 16, 2, 22, "#2e7d32")
+        _tray(p); _arrow(p, 16, 3, 21, I["green"])
     elif kind == "fetch":
-        _tray(p); _arrow(p, 16, 2, 22, "#1e88e5")
+        _tray(p); _arrow(p, 16, 3, 21, I["blue"])
     elif kind == "push":
-        _tray(p); _arrow(p, 16, 24, 3, "#ef6c00")
+        _tray(p); _arrow(p, 16, 21, 3, I["orange"])
     elif kind == "sync":
-        _tray(p); _arrow(p, 10, 2, 22, "#2e7d32", 3.5); _arrow(p, 22, 24, 3, "#ef6c00", 3.5)
+        _tray(p); _arrow(p, 10, 3, 21, I["green"], 2.4); _arrow(p, 22, 21, 3, I["orange"], 2.4)
     elif kind in ("stage", "unstage", "discard"):
         _page(p)
-        color = {"stage": "#2e7d32", "unstage": "#ef6c00", "discard": "#c62828"}[kind]
-        p.setPen(QPen(QColor(color), 4, Qt.SolidLine, Qt.RoundCap))
-        p.setBrush(Qt.NoBrush)
+        color = {"stage": I["green"], "unstage": I["orange"], "discard": I["red"]}[kind]
+        _stroke(p, color, 2.8)
         if kind == "stage":
-            p.drawLine(QPointF(16, 9), QPointF(16, 23)); p.drawLine(QPointF(9, 16), QPointF(23, 16))
+            p.drawLine(QPointF(16, 10), QPointF(16, 22)); p.drawLine(QPointF(10, 16), QPointF(22, 16))
         elif kind == "unstage":
-            p.drawLine(QPointF(9, 16), QPointF(23, 16))
+            p.drawLine(QPointF(10, 16), QPointF(22, 16))
         else:
             p.drawArc(QRect(9, 9, 14, 14), 90 * 16, 270 * 16)
-            p.setPen(Qt.NoPen); p.setBrush(QColor(color))
-            p.drawPolygon(QPolygonF([QPointF(16, 5), QPointF(16, 13), QPointF(11, 9)]))
+            p.drawPolyline(QPolygonF([QPointF(19, 5.5), QPointF(15, 9), QPointF(19, 12.5)]))
     elif kind in ("stash_save", "stash_apply"):
-        p.setPen(QPen(QColor("#6d4c41"), 1.5))
-        p.setBrush(QColor("#d7ccc8"))
-        p.drawRect(QRect(5, 17, 22, 12))
+        _stroke(p, I["gray"], 2.2)
+        p.drawRoundedRect(QRect(5, 17, 22, 11), 3, 3)
         if kind == "stash_save":
-            _arrow(p, 16, 1, 19, "#2e7d32")
+            _arrow(p, 16, 2, 20, I["green"])
         else:
-            _arrow(p, 16, 19, 1, "#ef6c00")
+            _arrow(p, 16, 20, 2, I["orange"])
     elif kind == "open":
-        p.setPen(QPen(QColor("#f9a825").darker(130), 1.5))
-        p.setBrush(QColor("#fdd835"))
-        p.drawPolygon(QPolygonF([QPointF(3, 8), QPointF(12, 8), QPointF(15, 11), QPointF(29, 11),
-                                 QPointF(29, 27), QPointF(3, 27)]))
+        _stroke(p, I["blue"], 2.2)
+        p.setBrush(QColor(56, 139, 253, 45))
+        p.drawPolygon(QPolygonF([QPointF(4, 8), QPointF(12, 8), QPointF(15, 11), QPointF(28, 11),
+                                 QPointF(28, 26), QPointF(4, 26)]))
     elif kind == "refresh":
-        p.setPen(QPen(QColor("#1e88e5"), 4, Qt.SolidLine, Qt.RoundCap))
-        p.setBrush(Qt.NoBrush)
+        _stroke(p, I["blue"], 2.8)
         p.drawArc(QRect(6, 6, 20, 20), 60 * 16, 300 * 16)
-        p.setPen(Qt.NoPen); p.setBrush(QColor("#1e88e5"))
-        p.drawPolygon(QPolygonF([QPointF(20, 2), QPointF(27, 9), QPointF(18, 11)]))
+        p.drawPolyline(QPolygonF([QPointF(21, 2.5), QPointF(21.5, 8), QPointF(16, 8.5)]))
     p.end()
     if size != 32:
         pix = pix.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
@@ -241,9 +241,7 @@ class _DiffPane(QPlainTextEdit):
         super().__init__(parent)
         self.setReadOnly(True)
         self.setLineWrapMode(QPlainTextEdit.NoWrap)
-        f = QFont("Consolas")
-        f.setStyleHint(QFont.Monospace)
-        f.setPointSize(10)
+        f = theme.mono_font()
         self.setFont(f)
         self._nav_highlight = None   # (start_row, end_row) — 테두리로 감싸 강조할 범위
         self._hunks: list = []       # [(start_row, end_row, ndel, nadd, patch), ...]
@@ -289,8 +287,8 @@ class _DiffPane(QPlainTextEdit):
 
     def _paint_line_numbers(self, event):
         painter = QPainter(self._line_number_area)
-        painter.fillRect(event.rect(), QColor("#f0f1f2"))
-        painter.setPen(QColor("#9aa0a6"))
+        painter.fillRect(event.rect(), theme.qc("gutter_bg"))
+        painter.setPen(theme.qc("gutter_fg"))
         block = self.firstVisibleBlock()
         top = int(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
         while block.isValid() and top <= event.rect().bottom():
@@ -368,7 +366,7 @@ class _DiffPane(QPlainTextEdit):
         painter.setRenderHint(QPainter.Antialiasing, True)
         # 안을 채우면 글자가 가려 읽기 어렵다는 피드백 — 테두리만 그린다.
         painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(QColor("#e65100"), pen_w))
+        painter.setPen(QPen(theme.qc("diff_nav"), pen_w))
         painter.drawRoundedRect(rect, 5, 5)
 
 
@@ -402,11 +400,7 @@ class _DiffConnector(QWidget):
         return self.mapFromGlobal(pane.viewport().mapToGlobal(QPoint(0, y))).y()
 
     # 묶음 종류별 색(채움, 선) — 삭제만=빨강, 추가만=초록, 교체=주황
-    _COLORS = {
-        "del": (QColor(215, 58, 73, 70), QColor("#cb2431")),
-        "add": (QColor(40, 167, 69, 70), QColor("#22863a")),
-        "mod": (QColor(255, 152, 0, 70), QColor("#e65100")),
-    }
+    _COLOR_KEYS = {"del": "diff_del_fg", "add": "diff_add_fg", "mod": "diff_nav"}
 
     def paintEvent(self, event):
         if not self._groups:
@@ -423,7 +417,9 @@ class _DiffConnector(QWidget):
             rt = self._row_y(self._right, start, bottom=False)
             rb = self._row_y(self._right, start + nadds - 1, bottom=True) if nadds else rt
             kind = "mod" if ndels and nadds else ("del" if ndels else "add")
-            fill, line = self._COLORS[kind]
+            line = theme.qc(self._COLOR_KEYS[kind])
+            fill = QColor(line)
+            fill.setAlpha(70)
             painter.setBrush(fill)
             painter.setPen(QPen(line, 1))
             if max(lt, lb, rt, rb) < 0 or min(lt, lb, rt, rb) > h:
@@ -494,8 +490,8 @@ class SideBySideDiffView(QWidget):
         # 회색으로 칠해 "이쪽엔 대응하는 줄이 없다"를 보이게 한다.
         for start, ndels, nadds in groups:
             n = max(ndels, nadds)
-            self._paint_rows(self.left, start, ndels, n, "#ffeef0")
-            self._paint_rows(self.right, start, nadds, n, "#e6ffed")
+            self._paint_rows(self.left, start, ndels, n, theme.c("diff_del_bg"))
+            self._paint_rows(self.right, start, nadds, n, theme.c("diff_add_bg"))
         self.left.set_line_numbers(lnum)
         self.right.set_line_numbers(rnum)
         self._connector.set_groups(groups)
@@ -515,7 +511,7 @@ class SideBySideDiffView(QWidget):
             if not block.isValid():
                 break
             bf = QTextBlockFormat()
-            bf.setBackground(QColor(color if i < used else "#eceff1"))
+            bf.setBackground(QColor(color if i < used else theme.c("diff_filler")))
             cur.setPosition(block.position())
             cur.setBlockFormat(bf)
 
@@ -542,12 +538,12 @@ class SideBySideDiffView(QWidget):
 
     @staticmethod
     def _split(text):
-        fmt_add = _mk_fmt("#e6ffed", "#22863a")
-        fmt_del = _mk_fmt("#ffeef0", "#b31d28")
-        fmt_add_strong = _mk_fmt("#8ae69a", "#0b4a1e")   # 수정된 줄에서 실제로 바뀐 글자
-        fmt_del_strong = _mk_fmt("#ffb3bd", "#6e0a16")
-        fmt_hunk = _mk_fmt("#f1f8ff", "#005cc5")
-        fmt_meta = _mk_fmt(None, "#6a737d")
+        fmt_add = _mk_fmt(theme.c("diff_add_bg"), theme.c("diff_add_fg"))
+        fmt_del = _mk_fmt(theme.c("diff_del_bg"), theme.c("diff_del_fg"))
+        fmt_add_strong = _mk_fmt(theme.c("diff_add_strong_bg"), theme.c("diff_add_strong_fg"))   # 수정된 줄에서 실제로 바뀐 글자
+        fmt_del_strong = _mk_fmt(theme.c("diff_del_strong_bg"), theme.c("diff_del_strong_fg"))
+        fmt_hunk = _mk_fmt(theme.c("diff_hunk_bg"), theme.c("diff_hunk_fg"))
+        fmt_meta = _mk_fmt(None, theme.c("diff_meta"))
 
         def char_spans(old: str, new: str, is_left: bool) -> list:
             """같은 줄이 양쪽에 다 있을 때(수정된 줄) 어느 글자가 바뀌었는지
@@ -754,10 +750,10 @@ class DiffPanel(QWidget):
 
 # diff 파일 상태 → (글자, 색). 색만으로 구분하지 않도록 글자를 같이 쓴다.
 _FILE_STATUS = {
-    "added": ("추가", "#22863a"),
-    "deleted": ("삭제", "#cb2431"),
-    "renamed": ("이름 변경", "#6f42c1"),
-    "modified": ("수정", "#e36209"),
+    "added": ("추가", "diff_add_fg"),
+    "deleted": ("삭제", "diff_del_fg"),
+    "renamed": ("이름 변경", "purple"),
+    "modified": ("수정", "warning"),
 }
 
 
@@ -784,19 +780,20 @@ def _diff_title(text: str, hunks: list) -> str:
     files = _diff_files(text)
     ndel = sum(h[2] for h in hunks)
     nadd = sum(h[3] for h in hunks)
-    counts = (f'&nbsp;&nbsp;<span style="color:#cb2431">-{ndel}</span>'
-              f' <span style="color:#22863a">+{nadd}</span>')
+    counts = (f'&nbsp;&nbsp;<span style="color:{theme.c("diff_del_fg")}">-{ndel}</span>'
+              f' <span style="color:{theme.c("diff_add_fg")}">+{nadd}</span>')
     if not files:
         return ""
     if len(files) == 1:
         path, st = files[0]
         word, color = _FILE_STATUS[st]
+        color = theme.c(color)
         return (f'<b>{html.escape(path)}</b>&nbsp;&nbsp;'
                 f'<span style="color:{color}">[{word}]</span>{counts}')
     by = {}
     for _p, st in files:
         by[st] = by.get(st, 0) + 1
-    parts = " · ".join(f'<span style="color:{_FILE_STATUS[k][1]}">{_FILE_STATUS[k][0]} {v}</span>'
+    parts = " · ".join(f'<span style="color:{theme.c(_FILE_STATUS[k][1])}">{_FILE_STATUS[k][0]} {v}</span>'
                        for k, v in by.items())
     return f"<b>파일 {len(files)}개 변경</b>&nbsp;&nbsp;({parts}){counts}"
 
@@ -873,9 +870,7 @@ class TextDialog(QDialog):
         view = QPlainTextEdit(self)
         view.setReadOnly(True)
         view.setLineWrapMode(QPlainTextEdit.NoWrap)
-        f = QFont("Consolas")
-        f.setStyleHint(QFont.Monospace)
-        f.setPointSize(10)
+        f = theme.mono_font()
         view.setFont(f)
         view.setPlainText(text)
         lay = QVBoxLayout(self)
@@ -1002,9 +997,7 @@ class GitignoreDialog(QDialog):
         lay = QVBoxLayout(self)
         self.editor = QPlainTextEdit(self)
         self.editor.setLineWrapMode(QPlainTextEdit.NoWrap)
-        f = QFont("Consolas")
-        f.setStyleHint(QFont.Monospace)
-        f.setPointSize(10)
+        f = theme.mono_font()
         self.editor.setFont(f)
         self.editor.setPlainText(text)
         lay.addWidget(self.editor)
@@ -1282,9 +1275,7 @@ class ConflictResolveDialog(QDialog):
 
     @staticmethod
     def _mono_font() -> QFont:
-        f = QFont("Consolas")
-        f.setStyleHint(QFont.Monospace)
-        f.setPointSize(10)
+        f = theme.mono_font()
         return f
 
     @classmethod
@@ -1426,12 +1417,12 @@ class GraphDelegate(QStyledItemDelegate):
             text_color = option.palette.highlightedText().color()
         else:
             if is_current:
-                painter.fillRect(option.rect, QColor(67, 160, 71, 40))
+                painter.fillRect(option.rect, theme.qc("current_bg"))
             text_color = option.palette.text().color()
 
         r = option.rect
         if is_current:
-            painter.setPen(QPen(QColor("#2e7d32"), 3))
+            painter.setPen(QPen(theme.qc("current_bd"), 3))
             painter.drawLine(r.left() + 1, r.top(), r.left() + 1, r.bottom())
         painter.setRenderHint(QPainter.Antialiasing, True)
         cx0 = r.left() + 6
@@ -1487,31 +1478,31 @@ class GraphDelegate(QStyledItemDelegate):
         if is_current:
             label = "현재 위치"
             w = fm.horizontalAdvance(label) + 10
-            painter.setBrush(QColor("#a5d6a7"))
-            painter.setPen(QPen(QColor("#2e7d32")))
+            painter.setBrush(theme.qc("badge_local"))
+            painter.setPen(QPen(theme.qc("current_bd")))
             painter.drawRoundedRect(x, r.top() + 3, w, r.height() - 6, 3, 3)
             bold = QFont(option.font)
             bold.setBold(True)
             painter.setFont(bold)
-            painter.setPen(QPen(QColor("#1b5e20")))
+            painter.setPen(QPen(theme.qc("badge_text")))
             painter.drawText(x + 5, midy + fm.ascent() // 2 - 1, label)
             painter.setFont(option.font)
             x += w + 4
         def badge(x, label, kind):
             w = fm.horizontalAdvance(label) + 10
             if kind == "more":
-                painter.setBrush(QColor("#fff3e0"))
-                painter.setPen(QPen(QColor("#e65100")))
+                painter.setBrush(theme.qc("warning_soft"))
+                painter.setPen(QPen(theme.qc("warning")))
             else:
-                bg = {"head": "#ffd54f", "local": "#c8e6c9",
-                      "remote": "#bbdefb", "tag": "#e1bee7"}.get(kind, "#eceff1")
-                painter.setBrush(QColor(bg))
-                pen = QPen(QColor("#f57f17"), 2) if kind == "head" else QPen(QColor("#90a4ae"))
+                bg = {"head": "badge_head", "local": "badge_local",
+                      "remote": "badge_remote", "tag": "badge_tag"}.get(kind, "badge_other")
+                painter.setBrush(theme.qc(bg))
+                pen = QPen(theme.qc("badge_head_bd"), 2) if kind == "head" else QPen(theme.qc("badge_bd"))
                 if kind == "remote_head":
                     pen.setStyle(Qt.DashLine)
                 painter.setPen(pen)
             painter.drawRoundedRect(x, r.top() + 3, w, r.height() - 6, 3, 3)
-            painter.setPen(QPen(QColor("#bf360c" if kind == "more" else "#263238")))
+            painter.setPen(QPen(theme.qc("warning" if kind == "more" else "badge_text")))
             painter.drawText(x + 5, midy + fm.ascent() // 2 - 1, label)
             return x + w + 4
 
