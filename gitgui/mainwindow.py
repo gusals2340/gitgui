@@ -45,6 +45,7 @@ class MainWindow(QMainWindow):
         self._repo_status_cache: dict = self._load_status_cache()   # normcase(경로) -> (색, 설명, 브랜치). 저장소 목록 상태 점용(파일에도 저장)
         self._ref_filter: dict = {}   # ref.full -> 로그 그래프에 포함할지(체크박스 상태)
         self._hl_ref, self._refs = "", []   # 강조 중인 브랜치(ref.full)와 마지막으로 읽은 ref 목록
+        self._before_hl, self._check_clicked = (None, 0), False
         self._current_commit: str | None = None   # 우측 파일 패널이 보여주는 커밋 해시
         self._current_op: str = ""   # 진행 중인 merge/rebase/cherry-pick ("" 면 없음)
 
@@ -127,9 +128,10 @@ class MainWindow(QMainWindow):
         self.tree.setHeaderHidden(True)
         self.tree.setMinimumWidth(220)
         self.tree.itemDoubleClicked.connect(self._tree_double_clicked)
-        # 클릭(이미 고른 항목을 다시 눌러도 이동)과 키보드 이동 모두 같은 처리
-        self.tree.itemClicked.connect(lambda item, _col: self._tree_branch_selected(item))
-        self.tree.currentItemChanged.connect(lambda item, _prev: self._tree_branch_selected(item))
+        # 마우스는 itemClicked(같은 브랜치를 다시 누르면 해제), 키보드 이동은 currentItemChanged 로 받는다
+        self.tree.itemPressed.connect(lambda _item, _col: setattr(self, "_check_clicked", False))
+        self.tree.itemClicked.connect(self._tree_clicked)
+        self.tree.currentItemChanged.connect(self._tree_current_changed)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
         self.tree.itemChanged.connect(self._tree_item_changed)
@@ -1294,6 +1296,7 @@ class MainWindow(QMainWindow):
     def _tree_item_changed(self, item: QTreeWidgetItem, column: int):
         if column != 0 or not self.client:
             return
+        self._check_clicked = True   # 체크박스만 누른 클릭은 브랜치 선택으로 치지 않는다
         data = item.data(0, Qt.UserRole)
         if data is None:
             # "로컬 브랜치" / "원격 브랜치" 루트 체크박스: 자식 전체를 한번에 토글
@@ -1319,14 +1322,52 @@ class MainWindow(QMainWindow):
             self._save_ref_filter()
             self._refresh_later()
 
+    @staticmethod
+    def _branch_of(item):
+        data = item.data(0, Qt.UserRole) if item is not None else None
+        return data[1] if data and data[0] == "ref" and data[1].kind in ("local", "remote") else None
+
+    def _tree_current_changed(self, item, _previous):
+        if QApplication.mouseButtons() == Qt.NoButton:   # 마우스 클릭은 _tree_clicked 가 처리한다
+            self._tree_branch_selected(item)
+
+    def _tree_clicked(self, item, _column):
+        if self._check_clicked:
+            return
+        ref = self._branch_of(item)
+        if ref and ref.full == self._hl_ref:   # 한 번 더 누르면 해제
+            self.tree.blockSignals(True)
+            self.tree.setCurrentItem(None)
+            self.tree.clearSelection()
+            self.tree.blockSignals(False)
+            self._clear_highlight()
+        else:
+            self._tree_branch_selected(item)
+
     def _tree_branch_selected(self, item):
         """브랜치를 고르면 그 브랜치의 마지막 커밋으로 가고 줄기를 강조한다. 다른 항목을 고르면 해제."""
-        data = item.data(0, Qt.UserRole) if item is not None else None
-        ref = data[1] if data and data[0] == "ref" and data[1].kind in ("local", "remote") else None
-        self._hl_ref = ref.full if ref else ""
+        ref = self._branch_of(item)
+        if not ref:
+            self._clear_highlight()
+            return
+        if not self._hl_ref:   # 해제하면 돌아갈 자리(선택한 커밋, 스크롤)
+            c = self.log_model.commit_at(self.log_view.currentIndex().row())
+            self._before_hl = (c.hash if c else None, self.log_view.verticalScrollBar().value())
+        self._hl_ref = ref.full
         self._apply_highlight()
-        if ref:
-            self._goto_commit(ref.target, QAbstractItemView.PositionAtCenter)
+        self._goto_commit(ref.target, QAbstractItemView.PositionAtCenter)
+
+    def _clear_highlight(self):
+        if not self._hl_ref:
+            return
+        self._hl_ref = ""
+        self._apply_highlight()
+        commit_hash, scroll = self._before_hl
+        for row in range(self.log_model.rowCount()):
+            if self.log_model.commit_at(row).hash == commit_hash:
+                self.log_view.selectRow(row)
+                break
+        self.log_view.verticalScrollBar().setValue(scroll)
 
     def _apply_highlight(self):
         tip = next((r.target for r in self._refs if r.full == self._hl_ref), "")
