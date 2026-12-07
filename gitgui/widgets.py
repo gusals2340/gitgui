@@ -1390,6 +1390,43 @@ class RemoteManagerDialog(QDialog):
         self._run(lambda: self.client.remote_set_url(name, url))
 
 
+class RepoListWidget(QListWidget):
+    """저장소 목록. 저장소를 끌어다 그룹 머리글(또는 그 그룹 안 저장소) 위에 놓으면 그 그룹으로,
+    그룹에 속하지 않은 저장소나 빈 곳에 놓으면 그룹에서 뺀다. 실제 이동은 repo_dropped 를 받는 쪽이 한다."""
+
+    repo_dropped = Signal(str, object)   # (저장소 경로, 대상 그룹 이름 또는 None)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDefaultDropAction(Qt.IgnoreAction)   # 목록 안에서 항목을 직접 옮기지 않는다(다시 그림)
+
+    def _target_group(self, pos):
+        it = self.itemAt(pos)
+        if it is None:
+            return None
+        name = it.data(Qt.UserRole + 1)              # 그룹 머리글
+        return name if name is not None else it.data(Qt.UserRole + 2)
+
+    def dragMoveEvent(self, e):
+        e.acceptProposedAction()
+        self.clearSelection()
+        it = self.itemAt(e.position().toPoint())
+        if it is not None and it.data(Qt.UserRole + 1) is not None:
+            it.setSelected(True)                      # 놓을 그룹 머리글을 눈에 띄게
+
+    def dropEvent(self, e):
+        src = self.currentItem()
+        path = src.data(Qt.UserRole) if src else None
+        target = self._target_group(e.position().toPoint())
+        e.setDropAction(Qt.IgnoreAction)
+        e.accept()
+        if path and target != src.data(Qt.UserRole + 2):
+            QTimer.singleShot(0, lambda: self.repo_dropped.emit(path, target))   # 목록을 다시 그리기 전에 드롭 처리를 끝낸다
+
+
 class GraphDelegate(QStyledItemDelegate):
     """LogModel 0번 컬럼: 왼쪽에 그래프 레인, 오른쪽에 refs 배지 + 메시지."""
 

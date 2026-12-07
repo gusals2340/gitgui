@@ -157,4 +157,5 @@ def run_blocking(parent, fn, label, *, delay_ms=300, cancelable=False,
     dlg.deleteLater()
     timer.deleteLater()
     loop.deleteLater()
-    return result["ok"], result["msg"]
+    # 이벤트 루프가 결과 없이 끝나는 경우(앱 종료 중 등)에도 KeyError 로 죽지 않게 한다.
+    return result.get("ok", False), result.get("msg", "작업이 중단되었습니다.")

@@ -28,7 +28,7 @@ from .gitclient import Cancelled, Commit, GitClient, GitError
 from .models import FileChangeModel, LogModel
 from .widgets import (CheckListDialog, CheckoutDialog, CloneDialog, ConflictResolveDialog,
                       DiffPanel, GitignoreDialog, GraphDelegate, InteractiveRebaseDialog,
-                      ProgressDialog, RemoteManagerDialog, RepoSettingsDialog, TextDialog,
+                      ProgressDialog, RemoteManagerDialog, RepoListWidget, RepoSettingsDialog, TextDialog,
                       WorktreeAddDialog, _parse_refs, action_icon, avatar_pixmap)
 from .workers import run_async, run_blocking
 
@@ -86,7 +86,8 @@ class MainWindow(QMainWindow):
         self.left_splitter = QSplitter(Qt.Vertical)
         self.left_splitter.setChildrenCollapsible(False)
 
-        self.repo_list = QListWidget()
+        self.repo_list = RepoListWidget()
+        self.repo_list.repo_dropped.connect(self._move_repo_to_group)   # 끌어다 놓기도 메뉴와 같은 핸들러
         self.repo_list.itemClicked.connect(self._repo_list_clicked)
         self.repo_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.repo_list.customContextMenuRequested.connect(self._repo_list_menu)
@@ -324,7 +325,7 @@ class MainWindow(QMainWindow):
     def _build_actions(self):
         m_repo = self.menuBar().addMenu("저장소")
         self._act(m_repo, "열기 또는 새로 만들기…", self.choose_repo, "Ctrl+O")
-        self._act(m_repo, "그룹 추가…", self._add_repo_group)
+        self._act(m_repo, "그룹 생성…", lambda: self._add_repo_group())
         self._act(m_repo, "클론…", self._clone_repo, "Ctrl+Shift+O")
         self._act(m_repo, "저장소 찾기…", self._search_repos)
         self._act(m_repo, "저장소 닫기", self._close_repo)
@@ -814,10 +815,11 @@ class MainWindow(QMainWindow):
         scroll = self.repo_list.verticalScrollBar().value()
         self.repo_list.clear()
 
-        def add_repo(path, indent=""):
+        def add_repo(path, indent="", group=None):
             color_key, tip, branch = status[path]   # 색은 이름표로 들고 있다가 그릴 때 현재 테마 색으로
             it = QListWidgetItem(indent + self._repo_label(path, branch))
             it.setData(Qt.UserRole, path)
+            it.setData(Qt.UserRole + 2, group)      # 속한 그룹 이름(없으면 None)
             it.setIcon(self._dot_icon(theme.c(color_key)))
             it.setToolTip(f"{path}\n{tip}")
             if current and self._pkey(path) == self._pkey(current):
@@ -840,58 +842,67 @@ class MainWindow(QMainWindow):
             head.setForeground(theme.qc("accent"))
             self.repo_list.addItem(head)
             for path in paths:
-                add_repo(path, "    ")
+                add_repo(path, "    ", name)
         self.repo_list.verticalScrollBar().setValue(scroll)
 
-    def _add_repo_group(self):
-        name, ok = QInputDialog.getText(self, "그룹 추가", "새 그룹 이름:")
+    def _add_repo_group(self, path: str = None):
+        """새 그룹 만들기. path 를 주면(저장소 우클릭) 그 저장소를 새 그룹에 바로 넣는다."""
+        name, ok = QInputDialog.getText(self, "그룹 생성", "새 그룹 이름:")
         name = name.strip()
         if not ok or not name:
             return
         groups = self._repo_groups()
         if name in groups:
-            QMessageBox.information(self, "그룹 추가", f"이미 있는 그룹입니다: {name}")
+            QMessageBox.information(self, "그룹 생성", f"이미 있는 그룹입니다: {name}")
             return
         groups[name] = []
         self._save_repo_groups(groups)
-        self.statusBar().showMessage(f"그룹 '{name}' 추가 — 저장소 우클릭 → 그룹으로 이동", 5000)
+        if path:
+            self._move_repo_to_group(path, name)
+        self.statusBar().showMessage(
+            f"그룹 '{name}' 생성 — 저장소를 끌어다 놓거나 우클릭 → 그룹 변경", 5000)
+
+    def _move_repo_to_group(self, path: str, target):
+        """저장소를 그룹 target 으로 옮긴다(None 이면 그룹에서 빼서 맨 위 일반 목록으로). 메뉴·드래그가 같이 쓴다."""
+        groups = self._repo_groups()
+        new = {k: [p for p in v if self._pkey(p) != self._pkey(path)] for k, v in groups.items()}
+        recents = self._recent_repos()
+        if target is not None and target in new:
+            new[target].append(path)
+            if not any(self._pkey(r) == self._pkey(path) for r in recents):   # 그룹에서 빠져도 다시 보이도록 최근 목록 유지
+                self._set("recent_repos", [path] + recents)
+        else:
+            self._set("recent_repos", [path] + [r for r in recents if self._pkey(r) != self._pkey(path)])
+        self._save_repo_groups(new)
 
     def _repo_list_menu(self, pos):
         item = self.repo_list.itemAt(pos)
-        if item is None:
-            return
         groups = self._repo_groups()
         menu = QMenu(self)
-        group_name = item.data(Qt.UserRole + 1)
-        path = item.data(Qt.UserRole)
+        group_name = item.data(Qt.UserRole + 1) if item else None
+        path = item.data(Qt.UserRole) if item else None
         if group_name is not None:
             def rename():
                 new, ok = QInputDialog.getText(self, "그룹 이름 변경", "새 이름:", text=group_name)
                 if ok and new.strip() and new.strip() not in groups:
                     self._save_repo_groups({(new.strip() if k == group_name else k): v
                                             for k, v in groups.items()})
+            menu.addAction("그룹 생성…", self._add_repo_group)
             menu.addAction("그룹 이름 변경…", rename)
-            menu.addAction("그룹 삭제(저장소는 목록에 남음)",
+            menu.addAction("그룹 제거(저장소는 목록에 남음)",
                            lambda: self._save_repo_groups({k: v for k, v in groups.items() if k != group_name}))
         elif path:
-            def move_to(target):
-                new = {k: [p for p in v if self._pkey(p) != self._pkey(path)]
-                       for k, v in groups.items()}
-                if target is not None:
-                    new[target].append(path)
-                    recents = self._recent_repos()   # 그룹에서 빠져도 다시 보이도록 최근 목록 유지
-                    if not any(self._pkey(r) == self._pkey(path) for r in recents):
-                        self._set("recent_repos", [path] + recents)
-                else:
-                    self._set("recent_repos", [path] + [
-                        r for r in self._recent_repos() if self._pkey(r) != self._pkey(path)])
-                self._save_repo_groups(new)
-            sub = menu.addMenu("그룹으로 이동")
+            cur = item.data(Qt.UserRole + 2)   # 지금 속한 그룹(없으면 None)
+            menu.addAction("그룹 생성…(이 저장소를 넣음)", lambda: self._add_repo_group(path))
+            sub = menu.addMenu("그룹 변경" + (f"  (현재: {cur})" if cur else "  (현재: 그룹 없음)"))
             for g in groups:
-                sub.addAction(g, lambda g=g: move_to(g))
-            if not groups:
-                sub.addAction("(그룹 없음 — 저장소 메뉴 → 그룹 추가)").setEnabled(False)
-            menu.addAction("그룹에서 빼기", lambda: move_to(None))
+                a = sub.addAction(g, lambda g=g: self._move_repo_to_group(path, g))
+                a.setCheckable(True)
+                a.setChecked(g == cur)
+                a.setEnabled(g != cur)
+            sub.addSeparator()
+            a = sub.addAction("그룹 없음(그룹에서 빼기)", lambda: self._move_repo_to_group(path, None))
+            a.setEnabled(cur is not None)
             menu.addSeparator()
 
             def forget():
@@ -900,7 +911,9 @@ class MainWindow(QMainWindow):
                     self._set("last_repo", "")   # 안 지우면 다음 실행 때 마지막 저장소로 다시 열려 목록에 되살아난다
                 self._save_repo_groups({k: [p for p in v if self._pkey(p) != self._pkey(path)]
                                         for k, v in groups.items()})
-            menu.addAction("목록에서 제거(폴더는 그대로)", forget)
+            menu.addAction("저장소 제거(목록에서만, 폴더는 그대로)", forget)
+        else:
+            menu.addAction("그룹 생성…", self._add_repo_group)
         menu.exec(self.repo_list.viewport().mapToGlobal(pos))
 
     @staticmethod
@@ -970,6 +983,34 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------- refresh
     def refresh(self):
+        """git 정보를 읽어 화면에 반영한다. 이미 새로고침 중이면 끝난 뒤 한 번 더 하도록 예약만 한다.
+
+        새로고침은 진행 팝업 때문에 이벤트 루프를 돌리므로, 그 사이 체크박스를 또 누르면 새로고침이
+        겹쳐 불리고 브랜치 트리(self.tree)를 도중에 지워 앱이 죽었다(우분투에서 확인)."""
+        if getattr(self, "_refreshing", False):
+            self._refresh_pending = True
+            return
+        self._refreshing = True
+        try:
+            self._refresh_once()
+        finally:
+            self._refreshing = False
+        if getattr(self, "_refresh_pending", False):
+            self._refresh_pending = False
+            self._refresh_later()
+
+    def _refresh_later(self):
+        """지금 처리 중인 이벤트(예: 트리 항목의 itemChanged)가 끝난 뒤 새로고침한다(여러 번 불려도 한 번만)."""
+        if getattr(self, "_refresh_queued", False):
+            return
+        self._refresh_queued = True
+
+        def run():
+            self._refresh_queued = False
+            self.refresh()
+        QTimer.singleShot(0, run)
+
+    def _refresh_once(self):
         """git 정보를 백그라운드로 읽고(0.3초가 넘으면 "1/4 …" 진행 팝업), 화면에는 메인 스레드에서 반영."""
         if not self.client:
             return
@@ -1160,16 +1201,16 @@ class MainWindow(QMainWindow):
                         self._ref_filter[cdata[1].full] = (new_state == Qt.Checked)
             finally:
                 self.tree.blockSignals(False)
-            self.refresh()
+            self._refresh_later()   # 이 시그널을 보낸 항목이 지워지지 않도록 신호가 끝난 뒤에 한다
             return
         kind, payload = data
         if kind == "ref" and payload.kind in ("local", "remote"):
             self._ref_filter[payload.full] = (item.checkState(0) == Qt.Checked)
-            self.refresh()
+            self._refresh_later()
 
     def _show_all_branches(self):
         self._ref_filter.clear()
-        self.refresh()
+        self._refresh_later()
 
     # --------------------------------------------------------- worktree ops
     def _selected_rows(self, view):
