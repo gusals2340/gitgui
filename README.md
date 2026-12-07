@@ -13,6 +13,22 @@ python run.py [저장소_경로]
 - 인자를 주지 않으면 마지막으로 열었던 저장소를 자동으로 연다.
 - 시스템에 `git` 실행 파일이 PATH에 있어야 한다 (별도 바인딩 미사용, subprocess 호출).
 
+### 우분투 14.04 에서 실행 (chroot)
+
+14.04 는 glibc 2.19·Python 3.4 라서 PySide6 가 직접 설치되지 않는다. 20.04 파일 시스템을
+chroot 로 만들어 그 안에서 돌린다. 가상머신이 아니라서 메모리·CPU 부담이 거의 없다
+(디스크 약 2GB, 앱 실행 메모리 약 400MB).
+
+1. 최초 1회 (root 권한, 인터넷 필요):
+   `sudo -E bash setup/install_chroot.sh`
+2. 실행: `bash setup/gitgui.sh [저장소_경로]`
+
+- 저장소와 이 프로그램은 `/home`, `/tmp`, `/media`, `/mnt` 아래에 있어야 한다. 다른 곳이면
+  `GITGUI_BINDS="/work" bash setup/gitgui.sh` 처럼 폴더를 더 연결한다.
+- 연결 해제: `GITGUI_UMOUNT=1 bash setup/gitgui.sh` (재부팅해도 풀린다).
+- 앱 안의 git 은 20.04 의 git 2.25 이다(14.04 의 1.9.1 이 아님).
+- 도구 메뉴의 "탐색기에서 열기"·"터미널(cmd) 열기"는 Windows 전용이라 리눅스에서는 동작하지 않는다.
+
 ## 화면 구성
 
 ```
@@ -107,6 +123,7 @@ python run.py [저장소_경로]
 
 ```
 run.py                진입점
+setup/                우분투 14.04 chroot 설치·실행 스크립트
 gitgui/
   app.py              QApplication 부트스트랩
   gitclient.py        git subprocess 래퍼 + dataclass (GitClient / Commit / Ref / RepoStatus …)
