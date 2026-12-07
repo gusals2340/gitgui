@@ -1593,19 +1593,21 @@ class GraphDelegate(QStyledItemDelegate):
         remote_of = {n.split("/", 1)[-1]: n for n, k in parsed if k == "remote"}
         merged = {n for n, k in parsed if k in ("head", "local") and n in remote_of}
         refs = []
+        behind = getattr(commit, "behind", 0)
         for n, k in parsed:
+            lag = f" ↓{behind}" if k == "head" and behind else ""   # 추적 원격보다 뒤처진 커밋 수
             if k == "remote" and n.split("/", 1)[-1] in {m for m in merged}:
                 continue
             if k in ("head", "local") and n in merged:
                 rn = remote_of[n]
-                lab = _ref_label(rn, k)
+                lab = _ref_label(rn, k) + lag
                 prefix = rn[:len(rn) - len(n)]          # "origin/"
-                tail_txt = tr(f"{n} (로컬)")
+                tail_txt = tr(f"{n} (로컬)") + lag
                 # 체크아웃된 곳은 ▶ 표시를 로컬 이름 앞에 붙인다("origin/" + "▶ 이름 (로컬)").
                 segs[(lab, k)] = [(prefix, "remote"), (HEAD_MARK + tail_txt if k == "head" else tail_txt, k)]
                 refs.append((lab, k))
             else:
-                refs.append((_ref_label(n, k), k))
+                refs.append((_ref_label(n, k) + lag, k))
         # HEAD(현재 체크아웃) 와 origin/HEAD 배지는 칸이 모자라도 절대 접지 않는다.
         # HEAD 는 맨 앞, origin/HEAD 는 맨 뒤에 고정하고, 나머지 브랜치/태그만 메시지
         # 자리(행 폭의 25%, 최소 120px)와 뒤에 고정할 배지 폭을 뺀 칸에 들어가는 만큼

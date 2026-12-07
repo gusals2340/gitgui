@@ -1144,6 +1144,8 @@ class MainWindow(QMainWindow):
                     c.current = True
                     break
 
+        for c in commits:
+            c.behind = st.behind   # 현재 브랜치 배지에 뒤처진 커밋 수(↓N)를 붙인다
         self.log_model.set_commits(commits)
         # 그래프 레인이 늘어나면 넓혀주되, 사용자가 줄여놓은 너비를 강제로 560 까지
         # 되돌리지는 않는다(지금 너비를 바닥값으로 삼아 필요할 때만 키운다).
