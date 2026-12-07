@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # GitGui 맥(macOS)용 설치·실행·종료 메뉴. 더블클릭용은 setup/mac/gitgui.command.
 # 파이썬은 시스템/Homebrew 의 python3 로 만드는 .venv, 또는 conda(Miniforge·Anaconda) 환경 중 고른다.
+#   gitgui_mac.sh [저장소_경로]        번호 메뉴
+#   gitgui_mac.sh --run [저장소_경로]  메뉴 없이 앱만 실행
 # 고른 환경은 setup/mac/.gitgui_env 에 저장한다(저장소에는 올리지 않는다). 맥 기본 bash 3.2 에서도 돈다.
 set -u
 
@@ -9,7 +11,11 @@ ROOT="$(cd "$HERE/../.." && pwd -P)"
 CFG="$HERE/.gitgui_env"
 REQ="$ROOT/requirements.txt"
 VENV="$ROOT/.venv"
-APP_ARGS=("$@")
+RUN_ONLY=0
+APP_ARGS=()
+for a in "$@"; do
+    if [ "$a" = "--run" ]; then RUN_ONLY=1; else APP_ARGS+=("$a"); fi   # --run: 메뉴 없이 앱만 실행(바탕화면 앱이 쓴다)
+done
 
 say()  { printf '%s\n' "$*"; }
 warn() { printf '\033[33m%s\033[0m\n' "$*"; }
@@ -156,12 +162,6 @@ show_info() {
     if command -v git >/dev/null 2>&1; then say "git: $(git --version)"
     else warn "git: 없음 — 'xcode-select --install' 또는 'brew install git' 을 하세요."; fi
 }
-pip_free() {
-    need_env || return
-    read -r -p "pip 인자(예: list, install 패키지, show PySide6): " t
-    # shellcheck disable=SC2086
-    [ -n "$t" ] && "$PYTHON" -m pip $t
-}
 remove_env() {
     need_env || return
     stop_app
@@ -171,35 +171,69 @@ remove_env() {
     rm -f "$CFG"; ok "삭제했습니다."
 }
 
-# ---------- 메뉴 ----------
+# ---------- 2. 바탕화면 앱(아이콘) ----------
+# 더블클릭하면 메뉴 없이 앱만 실행되는 GitGui.app 을 바탕화면에 만든다(맥 기본 도구 sips·iconutil 사용).
+make_desktop_app() {
+    need_env || return
+    local app="$HOME/Desktop/GitGui.app" icon="$ROOT/gitgui/assets/icon.png"
+    rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    cat > "$app/Contents/MacOS/gitgui" <<EOF
+#!/usr/bin/env bash
+exec bash "$HERE/gitgui_mac.sh" --run
+EOF
+    chmod +x "$app/Contents/MacOS/gitgui"
+    cat > "$app/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>GitGui</string>
+<key>CFBundleExecutable</key><string>gitgui</string>
+<key>CFBundleIdentifier</key><string>local.gitgui.launcher</string>
+<key>CFBundleIconFile</key><string>icon</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+EOF
+    if command -v sips >/dev/null && command -v iconutil >/dev/null && [ -f "$icon" ]; then
+        local set; set="$(mktemp -d)/icon.iconset"; mkdir -p "$set"
+        local s
+        for s in 16 32 64 128 256; do sips -z $s $s "$icon" --out "$set/icon_${s}x${s}.png" >/dev/null 2>&1; done
+        iconutil -c icns "$set" -o "$app/Contents/Resources/icon.icns" 2>/dev/null || warn "아이콘 변환에 실패했습니다(아이콘 없이 만듭니다)."
+    fi
+    ok "만들었습니다: $app"
+    say "더블클릭하면 메뉴 없이 앱만 실행됩니다. 처음 열 때 '확인되지 않은 개발자' 경고가 나오면 우클릭 → 열기."
+    say "폴더를 옮기면 이 메뉴에서 2번을 다시 하세요."
+}
+
+# ---------- 시작 ----------
 [ -n "${GITGUI_MAC_NOMENU:-}" ] && return 0 2>/dev/null   # 시험용: 함수만 불러오고 메뉴는 열지 않는다
+if [ "$RUN_ONLY" -eq 1 ]; then need_env && start_app; exit $?; fi
 while true; do
     clear
     ok "=== GitGui (맥) ==="
     if load_cfg; then say "환경: $KIND  $PYTHON"; else warn "환경: (설치 전)"; fi
     say "실행 상태: $([ -n "$(app_pids)" ] && echo 실행\ 중 || echo 꺼짐)"
     say
-    say " 1  설치 / 환경 바꾸기 (파이썬 선택 + pip 설치)"
-    say " 2  실행 (백그라운드, 메뉴 유지)"
-    say " 3  실행하고 끝날 때까지 기다리기 (오류 로그 보임)"
+    say " 1  설치 (처음 한 번: 파이썬 선택 + pip 설치)"
+    say " 2  바탕화면에 앱(아이콘) 만들기 (아이콘 = 앱만 바로 실행)"
+    say " 3  앱 실행 (GUI만)"
     say " 4  실행 중인 앱 종료"
-    say " 5  패키지 설치 / 갱신 (pip install -r requirements.txt)"
-    say " 6  pip 명령 직접 입력"
-    say " 7  환경 정보"
-    say " 8  환경 삭제"
+    say " 5  패키지 갱신 (pip install -r requirements.txt)"
+    say " 6  환경 정보"
+    say " 7  환경 삭제"
     say " 0  나가기 (실행 중인 앱은 그대로 둠)"
     read -r -p $'\n번호: ' m || exit 0
+    nopause=0
     case "$m" in
         1) install_env ;;
-        2) start_app ;;
-        3) start_app wait ;;
+        2) make_desktop_app ;;
+        3) read -r -p "오류 로그를 보며 실행할까요? (y/N) " l
+           if [ "$l" = "y" ]; then start_app wait; nopause=1; else start_app; fi ;;
         4) stop_app ;;
         5) need_env && pip_install "$PYTHON" ;;
-        6) pip_free ;;
-        7) show_info ;;
-        8) remove_env ;;
+        6) show_info ;;
+        7) remove_env ;;
         0) exit 0 ;;
-        *) warn "0~8 중에서 고르세요." ;;
+        *) warn "0~7 중에서 고르세요." ;;
     esac
-    [ "$m" = "3" ] || pause
+    [ "$nopause" = "1" ] || pause
 done

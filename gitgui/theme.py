@@ -137,8 +137,29 @@ def _palette() -> QPalette:
     return p
 
 
+def _arrow_png(color: str) -> str:
+    """드롭다운 버튼의 ▾ 화살표를 직접 그려 임시 폴더에 PNG 로 둔다(스타일시트가 파일 경로를 요구한다).
+    스타일 엔진이 기본 화살표를 못 그리는 환경(우분투 등)에서 검은 막대로 보이는 문제를 피한다."""
+    import os
+    import tempfile
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QImage, QPainter, QPen
+    path = os.path.join(tempfile.gettempdir(), "gitgui_arrow_%s.png" % color.lstrip("#"))
+    if not os.path.exists(path):
+        img = QImage(20, 20, QImage.Format_ARGB32)
+        img.fill(Qt.transparent)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(QPen(QColor(color), 2.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPolyline([QPointF(5, 7.5), QPointF(10, 12.5), QPointF(15, 7.5)])
+        p.end()
+        img.save(path)
+    return path.replace("\\", "/")
+
+
 def stylesheet() -> str:
-    t = PALETTES[_name]
+    t = dict(PALETTES[_name])
+    t["arrow_url"] = _arrow_png(t["text_muted"])
     return """
 QMainWindow, QDialog { background: %(bg)s; }
 QToolTip { background: %(surface)s; color: %(text)s; border: 1px solid %(border_strong)s;
@@ -160,7 +181,7 @@ QToolButton:pressed, QToolButton:checked { background: %(accent_soft)s; border-c
 QToolButton::menu-indicator { image: none; }
 QToolButton::menu-button { background: transparent; border: 0; width: 14px; border-radius: 4px; }
 QToolButton::menu-button:hover { background: %(accent_soft)s; }
-QToolButton::menu-arrow { width: 8px; height: 8px; }
+QToolButton::menu-arrow { image: url("%(arrow_url)s"); width: 10px; height: 10px; }
 
 QPushButton { background: %(surface)s; color: %(text)s; border: 1px solid %(border_strong)s;
               border-radius: 6px; padding: 4px 14px; min-height: 18px; }

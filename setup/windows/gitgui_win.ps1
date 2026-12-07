@@ -1,7 +1,7 @@
 ﻿# GitGui 윈도우용 설치·실행·종료 메뉴.
 # 더블클릭용은 setupwindowsgitgui.bat 이다. 파이썬은 아나콘다(conda) 환경 또는 내장(시스템) 파이썬의 venv 중 고른다.
 # 선택한 환경은 setup\.gitgui_env.json 에 저장한다(저장소에는 올리지 않는다).
-param([string[]]$AppArgs = @())
+param([switch]$Run, [string[]]$AppArgs = @())   # -Run: 메뉴 없이 앱만 실행(바탕화면 바로가기가 쓴다)
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -161,11 +161,6 @@ function Show-Info {
     $g = Get-Command git.exe -ErrorAction SilentlyContinue
     Say ("git: " + $(if ($g) { & git --version } else { "없음 — GitGui 는 git 이 PATH 에 있어야 합니다." }))
 }
-function Pip-Free {
-    $c = Need-Env; if (-not $c) { return }
-    $t = Read-Host "pip 인자(예: list, install 패키지, show PySide6)"
-    if ($t) { & $c.python -m pip @($t -split "\s+") }
-}
 function Remove-Env {
     $c = Need-Env; if (-not $c) { return }
     Stop-App
@@ -176,24 +171,31 @@ function Remove-Env {
     Say "삭제했습니다." Green
 }
 
-# ---------- 9. 바탕화면 바로가기 ----------
+# ---------- 2. 바탕화면 바로가기 ----------
 function New-Shortcut {
     $bat = Join-Path $Here "gitgui.bat"
-    $icon = Join-Path $Root "gitgui\assets\icon.ico"
+    $icon = Join-Path $Root "gitguissets\icon.ico"
     $desk = [Environment]::GetFolderPath("Desktop")
     $lnk = Join-Path $desk "GitGui.lnk"
     $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
     $s.TargetPath = $bat
+    $s.Arguments = "-Run"          # 메뉴 없이 앱만 바로 실행
     $s.WorkingDirectory = $Root
+    $s.WindowStyle = 7             # 검은 창은 최소화
     $s.IconLocation = "$icon,0"
-    $s.Description = "GitGui - 설치/실행/종료 메뉴"
+    $s.Description = "GitGui"
     $s.Save()
     Say "만들었습니다: $lnk" Green
-    Say "더블클릭하면 메뉴가 열립니다. 폴더를 옮기면 이 메뉴에서 9번을 다시 하세요."
+    Say "더블클릭하면 메뉴 없이 앱만 실행됩니다. 폴더를 옮기면 이 메뉴에서 2번을 다시 하세요."
 }
 
-# ---------- 메뉴 ----------
+# ---------- 시작 ----------
 if ($env:GITGUI_WIN_NOMENU) { return }   # 시험용: 함수만 불러오고 메뉴는 열지 않는다
+if ($Run) {                               # 메뉴 없이 앱만 실행
+    if (-not (Need-Env)) { Read-Host "환경이 없습니다. 메뉴로 열어 1번(설치)을 먼저 하세요. Enter" | Out-Null }
+    else { Start-App $false }
+    return
+}
 while ($true) {
     Clear-Host
     Say "=== GitGui (윈도우) ===" Cyan
@@ -201,31 +203,32 @@ while ($true) {
     if ($c) { Say "환경: $($c.kind)  $($c.python)" } else { Say "환경: (설치 전)" Yellow }
     Say "실행 상태: $(if (@(Get-AppProcs).Count) { '실행 중' } else { '꺼짐' })"
     Say ""
-    Say " 1  설치 / 환경 바꾸기 (파이썬 선택 + pip 설치)"
-    Say " 2  실행 (백그라운드, 메뉴 유지)"
-    Say " 3  실행하고 끝날 때까지 기다리기 (오류 로그 보임)"
+    Say " 1  설치 (처음 한 번: 파이썬 선택 + pip 설치)"
+    Say " 2  바탕화면에 바로가기(아이콘) 만들기 (아이콘 = 앱만 바로 실행)"
+    Say " 3  앱 실행 (GUI만)"
     Say " 4  실행 중인 앱 종료"
-    Say " 5  패키지 설치 / 갱신 (pip install -r requirements.txt)"
-    Say " 6  pip 명령 직접 입력"
-    Say " 7  환경 정보"
-    Say " 8  환경 삭제"
-    Say " 9  바탕화면에 바로가기(아이콘) 만들기"
+    Say " 5  패키지 갱신 (pip install -r requirements.txt)"
+    Say " 6  환경 정보"
+    Say " 7  환경 삭제"
     Say " 0  나가기 (실행 중인 앱은 그대로 둠)"
     $m = Read-Host "`n번호"
+    $pause = $true
     try {
         switch ($m) {
             "1" { Install-Env }
-            "2" { Start-App $false }
-            "3" { Start-App $true }
+            "2" { New-Shortcut }
+            "3" {
+                $log = (Read-Host "오류 로그를 보며 실행할까요? (y/N)") -eq "y"
+                Start-App $log
+                if ($log) { $pause = $false }
+            }
             "4" { Stop-App }
             "5" { $e = Need-Env; if ($e) { Pip-Install $e.python } }
-            "6" { Pip-Free }
-            "7" { Show-Info }
-            "8" { Remove-Env }
-            "9" { New-Shortcut }
+            "6" { Show-Info }
+            "7" { Remove-Env }
             "0" { return }
-            default { Say "0~9 중에서 고르세요." Yellow }
+            default { Say "0~7 중에서 고르세요." Yellow }
         }
     } catch { Say "오류: $($_.Exception.Message)" Red }
-    if ($m -ne "3") { Pause-Key }
+    if ($pause) { Pause-Key }
 }

@@ -13,56 +13,36 @@ python run.py [저장소_경로]
 - 인자를 주지 않으면 마지막으로 열었던 저장소를 자동으로 연다.
 - 시스템에 `git` 실행 파일이 PATH에 있어야 한다 (별도 바인딩 미사용, subprocess 호출).
 
-### 윈도우에서 설치·실행·종료 (`setup/windows/`)
+### 운영체제별 설치·실행·종료 — 스크립트 하나에 번호 메뉴
 
-`setup\windows\gitgui.bat` 을 더블클릭하면 번호 메뉴가 뜬다.
+운영체제마다 스크립트 **하나**를 열면 같은 번호 메뉴가 나온다. 메뉴 없이 앱만 바로 띄우려면 이름 뒤에 `--run`(윈도우는 `-Run`)을 붙인다.
 
-| 번호 | 동작 |
-|---|---|
-| 1 | 설치: 내장(시스템) 파이썬의 `.venv`, 아나콘다 새 환경(버전 지정), 아나콘다 기존 환경 중 고른다. 끝나면 pip 로 `requirements.txt` 를 설치한다 |
-| 2 · 3 | 실행(백그라운드) · 실행하고 끝날 때까지 기다리기(오류 로그 보임) |
-| 4 | 실행 중인 앱 종료 |
-| 5 · 6 | 패키지 설치/갱신 · pip 명령 직접 입력(프록시 옵션도 입력 가능) |
-| 7 · 8 | 환경 정보 · 환경 삭제 |
-| 9 | 바탕화면에 `GitGui` 바로가기(귀여운 아이콘) 만들기 — 더블클릭하면 이 메뉴가 열린다 |
+| 번호 | 메뉴 | 동작 |
+|---|---|---|
+| 1 | 설치 | 처음 한 번. 윈도우·맥은 파이썬 환경(시스템 파이썬 `.venv` / conda 새 환경 / conda 기존 환경)을 고르고 pip 로 `requirements.txt` 설치. 우분투는 20.04 chroot 를 만들고 python·git·PySide6 설치 |
+| 2 | 바탕화면 설정 | 바탕화면에 귀여운 아이콘을 만든다. **아이콘을 더블클릭하면 메뉴 없이 앱만 바로 실행**된다 |
+| 3 | 앱 실행(GUI만) | 앱만 실행. 윈도우·맥은 "오류 로그를 보며 실행할까요?"를 묻는다. 우분투는 마운트 → 실행 → 끝나면 해제까지 자동 |
+| 4 | 앱 종료 | 실행 중인 앱 종료(우분투는 마운트도 해제) |
+| 5 | 패키지 갱신 | pip 로 PySide6 등 갱신 |
+| 6 | 환경 정보 | 파이썬·PySide6·git 버전, 실행 상태 |
+| 7 | 환경 삭제 | 설치한 환경 삭제 |
 
-- 파이썬은 3.9~3.13 을 쓴다. 시스템에 없으면 winget 으로 3.11 설치를 권한다.
-- 고른 환경은 `setup/windows/.gitgui_env.json` 에 저장한다(저장소에는 올리지 않는다).
-- git 이 PATH 에 있어야 한다(7번에서 확인).
+| 운영체제 | 스크립트 (메뉴) | 메뉴 없이 앱만 |
+|---|---|---|
+| 윈도우 | `setup\windows\gitgui.bat` 더블클릭 | `setup\windows\gitgui.bat -Run` |
+| 맥 | `setup/mac/gitgui.command` 더블클릭 또는 `bash setup/mac/gitgui_mac.sh` | `bash setup/mac/gitgui_mac.sh --run` |
+| 우분투 | `./setup/ubuntu/gitgui.sh` | `./setup/ubuntu/gitgui.sh --run` |
 
-### 맥(macOS)에서 설치·실행·종료 (`setup/mac/`)
+**윈도우** — 파이썬은 3.9~3.13. 시스템에 없으면 winget 으로 3.11 설치를 권한다. 고른 환경은 `setup/windows/.gitgui_env.json` 에 저장한다(저장소에는 올리지 않는다). git 이 PATH 에 있어야 한다(6번에서 확인).
 
-터미널에서 아래를 한 번 실행한 뒤 `setup/mac/gitgui.command` 를 더블클릭하거나 `bash setup/mac/gitgui_mac.sh` 로 연다. 메뉴 번호는 윈도우와 같다.
+**맥** — 처음 한 번 `chmod +x setup/mac/gitgui.command setup/mac/gitgui_mac.sh`. 파이썬이 없으면 `brew install python@3.11 git`. 2번은 바탕화면에 `GitGui.app` 을 만든다(처음 열 때 경고가 나오면 우클릭 → 열기). 도구 메뉴의 "탐색기에서 열기"는 Finder, "터미널 열기"는 Terminal 앱으로 열린다. **맥 실기에서는 아직 시험하지 못했다**(문법 검사와 함수 단위 점검만 함).
 
-```bash
-chmod +x setup/mac/gitgui.command setup/mac/gitgui_mac.sh
-```
-
-- 파이썬은 시스템/Homebrew `python3`(3.9~3.13)의 `.venv` 또는 conda(Miniforge·Anaconda) 환경 중 고른다. 없으면 `brew install python@3.11 git` 을 안내한다.
-- git 이 없으면 `xcode-select --install` 또는 `brew install git`.
-- 도구 메뉴의 "탐색기에서 열기"는 Finder, "터미널 열기"는 Terminal 앱으로 열린다.
-- **맥 실기에서는 아직 시험하지 못했다**(문법 검사와 함수 단위 점검만 함). 막히면 오류 글을 알려 달라.
-
-### 우분투 14.04 에서 실행 (chroot, `setup/ubuntu/`)
-
-14.04 는 glibc 2.19·Python 3.4 라서 PySide6 가 직접 설치되지 않는다. 20.04 파일 시스템을
-chroot 로 만들어 그 안에서 돌린다. 가상머신이 아니라서 메모리·CPU 부담이 거의 없다
-(디스크 약 2GB, 앱 실행 메모리 약 400MB).
-
-1. 최초 1회 (root 권한, 인터넷 필요):
-   `sudo bash setup/ubuntu/install_chroot.sh`
-   (프록시가 필요하면 `sudo http_proxy=주소 https_proxy=주소 bash setup/ubuntu/install_chroot.sh`)
-2. 실행: `./setup/ubuntu/gitgui.sh [저장소_경로]` (`bash` 를 붙이지 않아도 된다) — **sudo 를 붙이지 않는다.** root 로 실행하면 스크립트가 거부한다.
-   - 바탕화면/메뉴 아이콘(귀여운 아이콘)을 만들려면 한 번만 `bash setup/ubuntu/install_launcher.sh`. 실행 권한 복구·CRLF 제거도 같이 한다.
-   - 실행이 안 되면(`Permission denied`) 한 번만 `chmod +x setup/ubuntu/*.sh`. 윈도우에서 복사해 와 `bad interpreter` 가 나오면 `sed -i 's/
-$//' setup/ubuntu/*.sh`.
-   번호 메뉴가 나온다: `1` 마운트 + 프로그램 실행(프로그램을 끝내면 마운트도 자동 해제) ·
-   `2` 마운트만 · `3` 마운트 해제만 · `0` 나가기.
-   다른 앱 창이 아직 떠 있으면 마운트는 해제하지 않고 남긴다.
-
-- 저장소와 이 프로그램은 `/home`, `/tmp`, `/media`, `/mnt` 아래에 있어야 한다. 다른 곳이면
-  `GITGUI_BINDS="/work" bash setup/ubuntu/gitgui.sh` 처럼 폴더를 더 연결한다.
-- 연결 해제: 메뉴 `3` 또는 `GITGUI_UMOUNT=1 bash setup/ubuntu/gitgui.sh` (재부팅해도 풀린다).
+**우분투 14.04** — 14.04 는 glibc 2.19·Python 3.4 라서 PySide6 가 직접 설치되지 않는다. 20.04 파일 시스템을 chroot 로 만들어 그 안에서 돌린다(가상머신이 아니라 부담이 거의 없다: 디스크 약 2GB, 앱 메모리 약 400MB).
+- **sudo 를 붙이지 않는다.** 스크립트가 필요한 순간에만(설치·마운트) 비밀번호를 묻는다. root 로 실행하면 거부한다.
+- 이름 앞에 `./` 를 붙여야 한다(없으면 "명령을 찾을 수 없습니다"). 안 되면 `chmod +x setup/ubuntu/gitgui.sh`, 윈도우에서 복사해 `bad interpreter` 가 나오면 메뉴 2번이 줄바꿈을 고쳐 준다(또는 `sed -i 's/$//' setup/ubuntu/gitgui.sh`).
+- 프록시는 `http_proxy`/`https_proxy` 를 export 한 뒤 1번을 한다.
+- 저장소와 이 프로그램은 `/home`, `/tmp`, `/media`, `/mnt` 아래에 있어야 한다. 다른 곳이면 `GITGUI_BINDS="/work" ./setup/ubuntu/gitgui.sh` 처럼 폴더를 더 연결한다.
+- 연결 해제: 메뉴 4번 또는 `GITGUI_UMOUNT=1 ./setup/ubuntu/gitgui.sh` (재부팅해도 풀린다). 다른 앱 창이 떠 있으면 해제하지 않고 남긴다.
 - 앱 안의 git 은 20.04 의 git 2.25 이다(14.04 의 1.9.1 이 아님).
 - 도구 메뉴의 "탐색기에서 열기"는 기본 파일 관리자로, "터미널 열기"는 설치된 터미널 프로그램으로 열린다(없으면 안내 창).
 
@@ -170,7 +150,7 @@ $//' setup/ubuntu/*.sh`.
 
 ```
 run.py                진입점
-setup/ubuntu/         우분투 14.04 chroot 설치·실행 스크립트
+setup/ubuntu/         우분투 설치·실행·종료 메뉴(gitgui.sh 하나)
 setup/windows/        윈도우 설치·실행·종료 메뉴(gitgui.bat → gitgui_win.ps1)
 setup/mac/            맥 설치·실행·종료 메뉴(gitgui.command → gitgui_mac.sh)
 gitgui/

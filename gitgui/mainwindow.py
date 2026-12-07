@@ -658,6 +658,13 @@ class MainWindow(QMainWindow):
             self.refresh()
 
     def open_repo(self, path: str, silent=False, reorder: bool = True, remember: bool = True):
+        if not os.path.isdir(path):
+            # 지워지거나 옮겨진 폴더(예: 마지막으로 열었던 저장소가 사라짐) — 앱이 죽지 않게 건너뛴다.
+            if str(self.settings.value("last_repo", "") or "") == path:
+                self._set("last_repo", "")
+            if not silent:
+                QMessageBox.warning(self, "폴더 없음", f"폴더를 찾을 수 없습니다:\n{path}")
+            return
         try:
             top = GitClient.find_repo(path)
         except FileNotFoundError:
