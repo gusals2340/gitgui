@@ -1,5 +1,5 @@
 ﻿# GitGui 윈도우용 설치·실행·종료 메뉴.
-# 더블클릭용은 setupwindowsgitgui.bat 이다. 파이썬은 아나콘다(conda) 환경 또는 내장(시스템) 파이썬의 venv 중 고른다.
+# 더블클릭용은 setup\windows\gitgui.bat 이다. 파이썬은 아나콘다(conda) 환경 또는 내장(시스템) 파이썬의 venv 중 고른다.
 # 선택한 환경은 setup\.gitgui_env.json 에 저장한다(저장소에는 올리지 않는다).
 param([switch]$Run, [string[]]$AppArgs = @())   # -Run: 메뉴 없이 앱만 실행(바탕화면 바로가기가 쓴다)
 $ErrorActionPreference = "Stop"
@@ -17,13 +17,39 @@ function Say($m, $c = "Gray") { Write-Host $m -ForegroundColor $c }
 function Pause-Key { Read-Host "계속하려면 Enter" | Out-Null }
 
 # ---------- 환경 찾기 ----------
-function Find-Conda {
-    $c = @("D:\ProgramData\anaconda3", "$env:USERPROFILE\anaconda3", "$env:USERPROFILE\miniconda3",
-           "C:\ProgramData\anaconda3", "C:\ProgramData\miniconda3", "$env:LOCALAPPDATA\anaconda3")
-    foreach ($d in $c) { if (Test-Path "$d\Scripts\conda.exe") { return $d } }
-    $g = Get-Command conda.exe -ErrorAction SilentlyContinue
-    if ($g) { return (Split-Path -Parent (Split-Path -Parent $g.Source)) }
-    return $null
+# 설치 위치는 PC 마다 다르다: PATH·레지스트리·conda 의 환경 기록·드라이브별 흔한 폴더를 모두 모은다.
+function Find-CondaRoots {
+    $c = @()
+    if ($env:CONDA_EXE) { $c += Split-Path -Parent (Split-Path -Parent $env:CONDA_EXE) }
+    foreach ($g in (Get-Command conda -All -CommandType Application -ErrorAction SilentlyContinue)) { $c += Split-Path -Parent (Split-Path -Parent $g.Source) }
+    foreach ($k in (Get-ItemProperty "HKCU:\Software\Python\ContinuumAnalytics\*\InstallPath", "HKLM:\Software\Python\ContinuumAnalytics\*\InstallPath" -ErrorAction SilentlyContinue)) { $c += $k.'(default)' }
+    $f = "$env:USERPROFILE\.conda\environments.txt"
+    if (Test-Path $f) { $c += Get-Content $f -Encoding UTF8 }
+    $bases = @($env:USERPROFILE, $env:LOCALAPPDATA, $env:ProgramData)
+    foreach ($d in (Get-PSDrive -PSProvider FileSystem)) { $bases += $d.Root; $bases += "$($d.Root)ProgramData" }
+    foreach ($b in $bases) { foreach ($n in "anaconda3", "miniconda3", "miniforge3", "mambaforge") { $c += "$b\$n" } }
+    $c | Where-Object { $_ -and (Test-Path "$($_.TrimEnd('\'))\Scripts\conda.exe" -ErrorAction SilentlyContinue) } |
+        ForEach-Object { $_.TrimEnd('\') -replace '\\{2,}', '\' } | Sort-Object -Unique
+}
+
+# 설치 위치의 base, 그 아래 envs, 그리고 다른 폴더에 만든 환경(environments.txt)까지 모은다.
+function Find-CondaEnvs($roots) {
+    $dirs = @($roots)
+    foreach ($r in (@($roots | ForEach-Object { "$_\envs" }) + "$env:USERPROFILE\.conda\envs")) {
+        $dirs += @(Get-ChildItem $r -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    }
+    $f = "$env:USERPROFILE\.conda\environments.txt"
+    if (Test-Path $f) { $dirs += Get-Content $f -Encoding UTF8 }
+    $dirs | Where-Object { $_ -and (Test-Path "$_\python.exe" -ErrorAction SilentlyContinue) -and (Test-Path "$_\conda-meta") } |
+        ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Unique
+}
+
+function Test-CondaBase($dir) { Test-Path "$dir\Scripts\conda.exe" }
+
+# activate 없이 환경의 python.exe 를 직접 부르면 DLL(SSL 등)을 못 찾아 pip 가 실패할 수 있다.
+function Use-CondaPath($python) {
+    $d = Split-Path -Parent $python
+    if (Test-Path "$d\conda-meta") { $env:PATH = "$d;$d\Library\bin;$d\Scripts;$env:PATH" }
 }
 
 function Py-Version($exe) {
@@ -53,62 +79,106 @@ function Save-Cfg($kind, $python, $conda, $name) {
 function Need-Env {
     $c = Load-Cfg
     if (-not $c -or -not (Test-Path $c.python)) { Say "설치된 환경이 없습니다. 먼저 1번(설치)을 하세요." Yellow; return $null }
+    Use-CondaPath $c.python
     return $c
 }
 
 # ---------- 1. 설치 ----------
+function New-Venv {
+    $list = Find-SystemPythons
+    if ($list.Count -eq 0) {
+        Say "쓸 수 있는 파이썬($PyMin ~ $PyMax)을 못 찾았습니다." Yellow
+        Say "  - python.org 에서 3.11 을 설치하거나, 아나콘다/Miniconda 를 설치하세요." Yellow
+        $w = Get-Command winget.exe -ErrorAction SilentlyContinue
+        if ($w -and (Read-Host "winget 으로 Python 3.11 을 설치할까요? (y/N)") -eq "y") {
+            & winget install -e --id Python.Python.3.11 | Out-Host
+            Say "설치가 끝나면 이 메뉴를 다시 열고 1번을 다시 하세요." Yellow
+        }
+        return $null
+    }
+    $keys = @($list.Keys); $i = 0
+    foreach ($e in $keys) { $i++; Say (" {0}  {1}  ({2})" -f $i, $e, $list[$e]) }
+    $n = (Read-Host "사용할 파이썬 번호") -as [int]
+    if ($n -lt 1 -or $n -gt $keys.Count) { Say "취소했습니다." Yellow; return $null }
+    if (Test-Path $VenvDir) { Say ".venv 가 이미 있어 다시 만들지 않고 패키지만 갱신합니다." Yellow }
+    else { Say "venv 만드는 중..."; & $keys[$n - 1] -m venv $VenvDir | Out-Host; if ($LASTEXITCODE) { throw "venv 생성 실패" } }
+    return Join-Path $VenvDir "Scripts\python.exe"
+}
+
+function New-CondaEnv($roots) {
+    $root = $roots[0]
+    if ($roots.Count -gt 1) {
+        Say "`n어느 아나콘다에 만들까요?"
+        $i = 0; foreach ($r in $roots) { $i++; Say (" {0}  {1}" -f $i, $r) }
+        $n = (Read-Host "번호 [1]") -as [int]
+        if ($n -ge 1 -and $n -le $roots.Count) { $root = $roots[$n - 1] }
+    }
+    $name = Read-Host "환경 이름 [gitgui]"; if (-not $name) { $name = "gitgui" }
+    $before = @(Find-CondaEnvs $roots)
+    $same = @($before | Where-Object { (Split-Path -Leaf $_) -eq $name })
+    if ($same) { Say "환경 '$name' 이 이미 있어 그대로 씁니다: $($same[0])" Yellow; return "$($same[0])\python.exe" }
+    $ver = Read-Host "파이썬 버전 [3.11]"; if (-not $ver) { $ver = "3.11" }
+    Say "conda 환경 만드는 중(몇 분 걸림)..."
+    & "$root\Scripts\conda.exe" create -n $name "python=$ver" -y | Out-Host
+    if ($LASTEXITCODE) { throw "conda create 실패" }
+    # 설치 폴더에 쓰기 권한이 없으면 다른 곳에 만들어지므로 다시 찾는다.
+    $made = @(Find-CondaEnvs $roots | Where-Object { (Split-Path -Leaf $_) -eq $name })
+    if (-not $made) { throw "만든 환경 '$name' 을 찾지 못했습니다." }
+    return "$($made[0])\python.exe"
+}
+
 function Install-Env {
-    Say "`n[설치] 파이썬 종류를 고르세요." Cyan
-    Say " 1  내장(시스템) 파이썬으로 .venv 만들기"
-    Say " 2  아나콘다에 새 환경 만들기(파이썬 버전 지정)"
-    Say " 3  아나콘다의 기존 환경 사용"
+    Say "`n[설치] 아나콘다를 찾는 중..." Cyan
+    $roots = @(Find-CondaRoots)
+    $envs = @()
+    if ($roots) {
+        foreach ($r in $roots) { Say "아나콘다: $r" }
+        $envs = @(Find-CondaEnvs $roots)
+        Say "`n사용할 환경을 고르세요." Cyan
+        $i = 0
+        foreach ($d in $envs) {
+            $i++
+            $label = if (Test-CondaBase $d) { "base" } else { Split-Path -Leaf $d }
+            $v = Py-Version "$d\python.exe"
+            $note = if ($v -and $v -ge $PyMin -and $v.Minor -le $PyMax.Minor) { "" } else { "  [권장 버전 아님]" }
+            Say (" {0}  {1}  (파이썬 {2}){3}  {4}" -f $i, $label, $v, $note, $d)
+        }
+        Say " n  conda 새 환경 만들기"
+    } else {
+        Say "아나콘다를 찾지 못했습니다." Yellow
+        Say " m  Miniconda 설치(winget)"
+    }
+    Say " v  내장(시스템) 파이썬으로 .venv 만들기"
     Say " 0  취소"
-    $k = Read-Host "번호"
-    $python = $null; $kind = $null; $conda = $null; $name = $null
-    switch ($k) {
-        "1" {
-            $list = Find-SystemPythons
-            if ($list.Count -eq 0) {
-                Say "쓸 수 있는 파이썬($PyMin ~ $PyMax)을 못 찾았습니다." Yellow
-                Say "  - python.org 에서 3.11 을 설치하거나, 2번(아나콘다)을 고르세요." Yellow
-                $w = Get-Command winget.exe -ErrorAction SilentlyContinue
-                if ($w -and (Read-Host "winget 으로 Python 3.11 을 설치할까요? (y/N)") -eq "y") {
-                    & winget install -e --id Python.Python.3.11
-                    Say "설치가 끝나면 이 메뉴를 다시 열고 1번을 다시 하세요." Yellow
-                }
-                return
-            }
-            $keys = @($list.Keys); $i = 0
-            foreach ($e in $keys) { $i++; Say (" {0}  {1}  ({2})" -f $i, $e, $list[$e]) }
-            $n = [int](Read-Host "사용할 파이썬 번호")
-            if ($n -lt 1 -or $n -gt $keys.Count) { Say "취소했습니다." Yellow; return }
-            $base = $keys[$n - 1]
-            if (Test-Path $VenvDir) { Say ".venv 가 이미 있어 다시 만들지 않고 패키지만 갱신합니다." Yellow }
-            else { Say "venv 만드는 중..."; & $base -m venv $VenvDir; if ($LASTEXITCODE) { throw "venv 생성 실패" } }
-            $python = Join-Path $VenvDir "Scripts\python.exe"; $kind = "venv"
+    # base 말고 만들어 둔 환경이 없으면 새로 만드는 것이 기본값이다.
+    $def = if ($roots -and -not ($envs | Where-Object { -not (Test-CondaBase $_) })) { "n" } else { "" }
+    $k = Read-Host $(if ($def) { "선택 [Enter=n 새로 만들기]" } else { "선택" })
+    if (-not $k) { $k = $def }
+    $python = $null; $kind = "conda"
+    $n = $k -as [int]
+    if ($n -ge 1 -and $n -le $envs.Count) {
+        $python = "$($envs[$n - 1])\python.exe"
+        $v = Py-Version $python
+        if (-not $v -or $v -lt $PyMin -or $v.Minor -gt $PyMax.Minor) {
+            if ((Read-Host "권장 버전($PyMin ~ $PyMax)이 아니라 설치가 실패할 수 있습니다. 계속할까요? (y/N)") -ne "y") { return }
         }
-        { $_ -in "2", "3" } {
-            $conda = Find-Conda
-            if (-not $conda) { Say "아나콘다를 못 찾았습니다. 1번(내장 파이썬)을 쓰거나 아나콘다/Miniconda 를 먼저 설치하세요." Yellow; return }
-            $cx = Join-Path $conda "Scripts\conda.exe"
-            if ($k -eq "2") {
-                $name = Read-Host "환경 이름 [gitgui]"; if (-not $name) { $name = "gitgui" }
-                $ver = Read-Host "파이썬 버전 [3.11]"; if (-not $ver) { $ver = "3.11" }
-                if (Test-Path (Join-Path $conda "envs\$name\python.exe")) { Say "환경 '$name' 이 이미 있어 그대로 씁니다." Yellow }
-                else { Say "conda 환경 만드는 중(몇 분 걸림)..."; & $cx create -n $name "python=$ver" -y; if ($LASTEXITCODE) { throw "conda create 실패" } }
-            } else {
-                $envs = @(Get-ChildItem (Join-Path $conda "envs") -Directory | Where-Object { Test-Path "$($_.FullName)\python.exe" })
-                if (-not $envs) { Say "기존 환경이 없습니다. 2번으로 새로 만드세요." Yellow; return }
-                $i = 0; foreach ($e in $envs) { $i++; Say (" {0}  {1}  ({2})" -f $i, $e.Name, (Py-Version "$($e.FullName)\python.exe")) }
-                $n = [int](Read-Host "환경 번호")
-                if ($n -lt 1 -or $n -gt $envs.Count) { Say "취소했습니다." Yellow; return }
-                $name = $envs[$n - 1].Name
-            }
-            $python = Join-Path $conda "envs\$name\python.exe"; $kind = "conda"
-        }
-        default { return }
+    }
+    elseif ($k -eq "n" -and $roots) { $python = New-CondaEnv $roots }
+    elseif ($k -eq "v") { $python = New-Venv; $kind = "venv" }
+    elseif ($k -eq "m" -and -not $roots) {
+        & winget install -e --id Anaconda.Miniconda3 | Out-Host
+        Say "설치가 끝나면 1번을 다시 하세요." Yellow
+        return
+    }
+    if (-not $python) { return }
+    $conda = $null; $name = $null
+    if ($kind -eq "conda") {
+        $name = Split-Path -Leaf (Split-Path -Parent $python)
+        $own = @($roots | Where-Object { $python.StartsWith("$_\", [StringComparison]::OrdinalIgnoreCase) })
+        $conda = if ($own) { $own[0] } else { $roots[0] }
     }
     Save-Cfg $kind $python $conda $name
+    Use-CondaPath $python
     Pip-Install $python
 }
 
@@ -165,8 +235,13 @@ function Remove-Env {
     $c = Need-Env; if (-not $c) { return }
     Stop-App
     if ((Read-Host "'$($c.python)' 환경을 삭제합니다. 되돌릴 수 없습니다. 삭제할까요? (y/N)") -ne "y") { return }
+    $dir = Split-Path -Parent $c.python
     if ($c.kind -eq "venv") { Remove-Item $VenvDir -Recurse -Force }
-    else { & (Join-Path $c.conda "Scripts\conda.exe") env remove -n $c.name -y }
+    elseif (Test-CondaBase $dir) { Say "base 는 삭제할 수 없어 설정만 지웁니다." Yellow }
+    else {
+        & (Join-Path $c.conda "Scripts\conda.exe") env remove -p $dir -y
+        if ($LASTEXITCODE) { Say "삭제에 실패했습니다. 위 오류를 확인하세요." Red; return }
+    }
     Remove-Item $Cfg -ErrorAction SilentlyContinue
     Say "삭제했습니다." Green
 }
@@ -174,7 +249,7 @@ function Remove-Env {
 # ---------- 2. 바탕화면 바로가기 ----------
 function New-Shortcut {
     $bat = Join-Path $Here "gitgui.bat"
-    $icon = Join-Path $Root "gitguissets\icon.ico"
+    $icon = Join-Path $Root "gitgui\assets\icon.ico"
     $desk = [Environment]::GetFolderPath("Desktop")
     $lnk = Join-Path $desk "GitGui.lnk"
     $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)

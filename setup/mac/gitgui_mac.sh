@@ -24,14 +24,32 @@ err()  { printf '\033[31m%s\033[0m\n' "$*"; }
 pause() { read -r -p "계속하려면 Enter " _; }
 
 # ---------- 환경 찾기 ----------
-find_conda() {
-    local d
-    for d in "$HOME/miniforge3" "$HOME/mambaforge" "$HOME/miniconda3" "$HOME/anaconda3" \
-             "/opt/homebrew/Caskroom/miniforge/base" "/opt/miniconda3" "/opt/anaconda3" "/usr/local/anaconda3"; do
-        [ -x "$d/bin/conda" ] && { echo "$d"; return; }
-    done
-    local c; c="$(command -v conda 2>/dev/null)" && [ -n "$c" ] && { dirname "$(dirname "$c")"; return; }
-    return 1
+# 설치 위치는 맥마다 다르다: PATH·conda 의 환경 기록·흔한 폴더를 모두 모은다(줄마다 경로 하나).
+ENV_TXT="$HOME/.conda/environments.txt"
+find_conda_roots() {
+    {
+        [ -n "${CONDA_EXE:-}" ] && dirname "$(dirname "$CONDA_EXE")"
+        local c; c="$(type -P conda 2>/dev/null)"; [ -n "$c" ] && dirname "$(dirname "$c")"
+        [ -f "$ENV_TXT" ] && cat "$ENV_TXT"
+        local b n
+        for b in "$HOME" /opt /usr/local; do
+            for n in miniforge3 mambaforge miniconda3 anaconda3; do echo "$b/$n"; done
+        done
+        echo /opt/homebrew/Caskroom/miniforge/base
+        echo /opt/homebrew/anaconda3
+    } | while IFS= read -r d; do [ -x "$d/bin/conda" ] && echo "${d%/}"; done | sort -u
+}
+# $1 = find_conda_roots 결과. base, 그 아래 envs, 다른 폴더에 만든 환경까지.
+find_conda_envs() {
+    {
+        local r d
+        while IFS= read -r r; do
+            echo "$r"
+            for d in "$r"/envs/*; do echo "$d"; done
+        done <<< "$1"
+        for d in "$HOME"/.conda/envs/*; do echo "$d"; done
+        [ -f "$ENV_TXT" ] && cat "$ENV_TXT"
+    } | while IFS= read -r d; do [ -x "$d/bin/python" ] && [ -d "$d/conda-meta" ] && echo "${d%/}"; done | sort -u
 }
 
 py_ver() { "$1" -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null; }
@@ -67,59 +85,90 @@ need_env() {
 }
 
 # ---------- 1. 설치 ----------
-install_env() {
-    say; say "[설치] 파이썬 종류를 고르세요."
-    say " 1  시스템/Homebrew 파이썬으로 .venv 만들기"
-    say " 2  conda 에 새 환경 만들기(파이썬 버전 지정)"
-    say " 3  conda 의 기존 환경 사용"
-    say " 0  취소"
-    read -r -p "번호: " k
-    local python="" kind="" conda="" name=""
-    case "$k" in
-    1)
-        local list; list="$(find_pythons)"
-        if [ -z "$list" ]; then
-            warn "쓸 수 있는 파이썬(3.9~3.13)을 못 찾았습니다."
-            if command -v brew >/dev/null 2>&1; then
-                read -r -p "Homebrew 로 python@3.11 을 설치할까요? (y/N) " a
-                [ "$a" = "y" ] && brew install python@3.11 && warn "끝나면 1번을 다시 하세요."
-            else
-                warn "  - Homebrew(https://brew.sh) 설치 뒤 'brew install python@3.11 git' 을 하거나, 2번(conda)을 쓰세요."
-            fi
-            return
-        fi
-        local i=0 line
-        while IFS= read -r line; do i=$((i+1)); say " $i  $line"; done <<< "$list"
-        read -r -p "사용할 파이썬 번호: " n
-        local base; base="$(sed -n "${n}p" <<< "$list" | cut -d' ' -f1)"
-        [ -n "$base" ] || { warn "취소했습니다."; return; }
-        if [ -x "$VENV/bin/python" ]; then warn ".venv 가 이미 있어 다시 만들지 않고 패키지만 갱신합니다."
-        else say "venv 만드는 중..."; "$base" -m venv "$VENV" || { err "venv 생성 실패"; return; }; fi
-        python="$VENV/bin/python"; kind="venv"
-        ;;
-    2|3)
-        conda="$(find_conda)" || { warn "conda 를 못 찾았습니다. 1번을 쓰거나 Miniforge(brew install --cask miniforge)를 먼저 설치하세요."; return; }
-        if [ "$k" = "2" ]; then
-            read -r -p "환경 이름 [gitgui]: " name; name="${name:-gitgui}"
-            read -r -p "파이썬 버전 [3.11]: " ver; ver="${ver:-3.11}"
-            if [ -x "$conda/envs/$name/bin/python" ]; then warn "환경 '$name' 이 이미 있어 그대로 씁니다."
-            else say "conda 환경 만드는 중(몇 분 걸림)..."; "$conda/bin/conda" create -n "$name" "python=$ver" -y || { err "conda create 실패"; return; }; fi
+PY=""   # new_venv / new_conda_env 가 고른 파이썬 경로
+new_venv() {
+    local list; list="$(find_pythons)"
+    if [ -z "$list" ]; then
+        warn "쓸 수 있는 파이썬(3.9~3.13)을 못 찾았습니다."
+        if command -v brew >/dev/null 2>&1; then
+            read -r -p "Homebrew 로 python@3.11 을 설치할까요? (y/N) " a
+            [ "$a" = "y" ] && brew install python@3.11 && warn "끝나면 1번을 다시 하세요."
         else
-            local envs=() d
-            for d in "$conda"/envs/*/; do [ -x "${d}bin/python" ] && envs+=("$(basename "$d")"); done
-            [ "${#envs[@]}" -gt 0 ] || { warn "기존 환경이 없습니다. 2번으로 새로 만드세요."; return; }
-            local i=0 e
-            for e in "${envs[@]}"; do i=$((i+1)); say " $i  $e  ($(py_ver "$conda/envs/$e/bin/python"))"; done
-            read -r -p "환경 번호: " n
-            name="${envs[$((n-1))]:-}"
-            [ -n "$name" ] || { warn "취소했습니다."; return; }
+            warn "  - Homebrew(https://brew.sh) 설치 뒤 'brew install python@3.11 git' 을 하거나, conda 를 설치하세요."
         fi
-        python="$conda/envs/$name/bin/python"; kind="conda"
-        ;;
-    *) return ;;
+        return 1
+    fi
+    local i=0 line
+    while IFS= read -r line; do i=$((i+1)); say " $i  $line"; done <<< "$list"
+    read -r -p "사용할 파이썬 번호: " n
+    local base=""; case "$n" in ''|*[!0-9]*) ;; *) base="$(sed -n "${n}p" <<< "$list" | cut -d' ' -f1)" ;; esac
+    [ -n "$base" ] || { warn "취소했습니다."; return 1; }
+    if [ -x "$VENV/bin/python" ]; then warn ".venv 가 이미 있어 다시 만들지 않고 패키지만 갱신합니다."
+    else say "venv 만드는 중..."; "$base" -m venv "$VENV" || { err "venv 생성 실패"; return 1; }; fi
+    PY="$VENV/bin/python"
+}
+
+new_conda_env() {   # $1 = find_conda_roots 결과
+    local root name ver found n
+    root="$(sed -n 1p <<< "$1")"
+    if [ "$(wc -l <<< "$1")" -gt 1 ]; then
+        say; say "어느 conda 에 만들까요?"; nl -w2 -s'  ' <<< "$1"
+        read -r -p "번호 [1]: " n
+        case "$n" in ''|*[!0-9]*) ;; *) found="$(sed -n "${n}p" <<< "$1")"; [ -n "$found" ] && root="$found" ;; esac
+    fi
+    read -r -p "환경 이름 [gitgui]: " name; name="${name:-gitgui}"
+    found="$(find_conda_envs "$1" | awk -F/ -v n="$name" '$NF==n' | sed -n 1p)"
+    if [ -n "$found" ]; then warn "환경 '$name' 이 이미 있어 그대로 씁니다: $found"
+    else
+        read -r -p "파이썬 버전 [3.11]: " ver; ver="${ver:-3.11}"
+        say "conda 환경 만드는 중(몇 분 걸림)..."
+        "$root/bin/conda" create -n "$name" "python=$ver" -y || { err "conda create 실패"; return 1; }
+        found="$(find_conda_envs "$1" | awk -F/ -v n="$name" '$NF==n' | sed -n 1p)"
+        [ -n "$found" ] || { err "만든 환경 '$name' 을 찾지 못했습니다."; return 1; }
+    fi
+    PY="$found/bin/python"
+}
+
+install_env() {
+    say; say "[설치] conda(Anaconda·Miniforge)를 찾는 중..."
+    local roots envs="" d label i=0 def="" k kind="conda" conda="" name=""
+    roots="$(find_conda_roots)"
+    if [ -n "$roots" ]; then
+        while IFS= read -r d; do say "conda: $d"; done <<< "$roots"
+        envs="$(find_conda_envs "$roots")"
+        say; say "사용할 환경을 고르세요."
+        def="n"   # base 말고 만들어 둔 환경이 없으면 새로 만드는 것이 기본값
+        while IFS= read -r d; do
+            [ -n "$d" ] || continue
+            i=$((i+1))
+            if [ -x "$d/bin/conda" ]; then label="base"; else label="$(basename "$d")"; def=""; fi
+            say " $i  $label  (파이썬 $(py_ver "$d/bin/python"))  $d"
+        done <<< "$envs"
+        say " n  conda 새 환경 만들기"
+    else
+        warn "conda 를 찾지 못했습니다."
+        command -v brew >/dev/null 2>&1 && say " m  Miniforge 설치(Homebrew)"
+    fi
+    say " v  시스템/Homebrew 파이썬으로 .venv 만들기 (권장 파이썬 3.9~3.13)"
+    say " 0  취소"
+    if [ -n "$def" ]; then read -r -p "선택 [Enter=n 새로 만들기]: " k; else read -r -p "선택: " k; fi
+    k="${k:-$def}"
+    PY=""
+    case "$k" in
+        n) [ -n "$roots" ] && new_conda_env "$roots" ;;
+        v) new_venv; kind="venv" ;;
+        m) [ -z "$roots" ] && brew install --cask miniforge && warn "끝나면 1번을 다시 하세요."; return ;;
+        ''|0|*[!0-9]*) return ;;
+        *) d="$(sed -n "${k}p" <<< "$envs")"; [ -n "$d" ] && PY="$d/bin/python" ;;
     esac
-    save_cfg "$kind" "$python" "$conda" "$name"
-    pip_install "$python"
+    [ -n "$PY" ] || return
+    if [ "$kind" = "conda" ]; then
+        name="$(basename "$(dirname "$(dirname "$PY")")")"
+        conda="$(sed -n 1p <<< "$roots")"
+        while IFS= read -r d; do case "$PY" in "$d"/*) conda="$d" ;; esac; done <<< "$roots"
+    fi
+    save_cfg "$kind" "$PY" "$conda" "$name"
+    pip_install "$PY"
 }
 
 pip_install() {
@@ -167,7 +216,10 @@ remove_env() {
     stop_app
     read -r -p "'$PYTHON' 환경을 삭제합니다. 되돌릴 수 없습니다. 삭제할까요? (y/N) " a
     [ "$a" = "y" ] || return
-    if [ "$KIND" = "venv" ]; then rm -rf "$VENV"; else "$CONDA/bin/conda" env remove -n "$NAME" -y; fi
+    local dir; dir="$(dirname "$(dirname "$PYTHON")")"
+    if [ "$KIND" = "venv" ]; then rm -rf "$VENV"
+    elif [ -x "$dir/bin/conda" ]; then warn "base 는 삭제할 수 없어 설정만 지웁니다."
+    else "$CONDA/bin/conda" env remove -p "$dir" -y || { err "삭제에 실패했습니다."; return; }; fi
     rm -f "$CFG"; ok "삭제했습니다."
 }
 
