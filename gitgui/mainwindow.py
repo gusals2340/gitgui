@@ -1104,7 +1104,10 @@ class MainWindow(QMainWindow):
         on_step(2, total, tr("브랜치·태그·스태시 읽는 중"))
         refs = client.refs()
         stashes = client.stashes()
-        names = [r.name for r in refs if r.kind in ("local", "remote") and ref_filter.get(r.full, True)]
+        default = MainWindow._default_refs(refs)
+        names = [r.name for r in refs if r.kind in ("local", "remote") and ref_filter.get(r.full, r.full in default)]
+        if not default:   # 분리된 HEAD: 체크할 현재 브랜치가 없으므로 HEAD 자체를 항상 보여 준다
+            names.append("HEAD")
         # 브랜치를 전부 체크 해제했으면 그래프를 비운다. log(refs=[]) 는 HEAD 를
         # 보여주므로 그대로 부르면 체크를 다 꺼도 현재 브랜치 커밋이 남는다.
         all_off = not names and any(r.kind in ("local", "remote") for r in refs)
@@ -1153,10 +1156,16 @@ class MainWindow(QMainWindow):
             row = next((i for i, c in enumerate(commits) if c.current), 0)
             self.log_view.selectRow(row)
             idx = self.log_model.index(row, 0)
-            self.log_view.scrollTo(idx, QAbstractItemView.PositionAtTop)
-            # 화면 배치가 끝나기 전에는 스크롤 범위가 모자라 어긋나므로, 배치 뒤 한 번 더 맞춘다(그 사이 다른 행을 골랐으면 그대로 둠).
-            QTimer.singleShot(0, lambda: self.log_view.currentIndex().row() == row
-                              and self.log_view.scrollTo(idx, QAbstractItemView.PositionAtTop))
+
+            def place():
+                # 맨 위부터 보여 주고(origin 의 앞선 커밋도 보이게), 현재 위치가 한 화면 밖일 때만 내려간다.
+                if self.log_view.currentIndex().row() != row:
+                    return
+                self.log_view.scrollToTop()
+                if self.log_view.visualRect(idx).bottom() > self.log_view.viewport().height():
+                    self.log_view.scrollTo(idx, QAbstractItemView.PositionAtTop)
+            place()
+            QTimer.singleShot(0, place)   # 화면 배치가 끝나기 전에는 어긋나므로 배치 뒤 한 번 더 맞춘다
             self._log_selection()
         elif refs and any(not v for v in self._ref_filter.values()):
             self.statusBar().showMessage(
@@ -1224,7 +1233,7 @@ class MainWindow(QMainWindow):
                 it.setData(0, Qt.UserRole, ("ref", r))
                 if r.kind in ("local", "remote"):
                     it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-                    checked = self._ref_filter.get(r.full, True)
+                    checked = self._ref_filter.get(r.full, r.full in self._default_refs(refs))
                     it.setCheckState(0, Qt.Checked if checked else Qt.Unchecked)
             for kind in ("local", "remote"):
                 self._update_root_checkstate(roots[kind])
@@ -1300,8 +1309,17 @@ class MainWindow(QMainWindow):
             self._ref_filter[payload.full] = (item.checkState(0) == Qt.Checked)
             self._refresh_later()
 
+    @staticmethod
+    def _default_refs(refs) -> set:
+        """처음에는 현재 브랜치와 그 브랜치가 추적하는 원격 브랜치만 그래프에 보여 준다."""
+        head = next((r for r in refs if r.is_head), None)
+        if head is None:
+            return set()
+        return {head.full} | {r.full for r in refs if r.kind == "remote" and r.name == head.upstream}
+
     def _show_all_branches(self):
-        self._ref_filter.clear()
+        if self.client:
+            self._ref_filter = {r.full: True for r in self.client.refs() if r.kind in ("local", "remote")}
         self._refresh_later()
 
     # --------------------------------------------------------- worktree ops
