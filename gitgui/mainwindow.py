@@ -734,7 +734,17 @@ class MainWindow(QMainWindow):
 
     def _recent_repos(self) -> list:
         recents = self.settings.value("recent_repos", []) or []
-        return [recents] if isinstance(recents, str) else list(recents)
+        recents = [recents] if isinstance(recents, str) else list(recents)
+        # 같은 저장소가 경로 표기만 달라(심볼릭 링크 등) 여러 번 저장된 경우 처음 것만 남긴다.
+        seen, uniq = set(), []
+        for r in recents:
+            k = self._pkey(r)
+            if k not in seen:
+                seen.add(k)
+                uniq.append(r)
+        if len(uniq) != len(recents):
+            self._set("recent_repos", uniq)   # 정리한 결과를 저장해 다음 실행에도 중복이 없게 한다
+        return uniq
 
     def _repo_groups(self) -> dict:
         """{그룹 이름: [경로, ...]} (순서 유지). QSettings 에는 JSON 문자열로 저장."""
@@ -774,8 +784,8 @@ class MainWindow(QMainWindow):
         """그룹에 안 넣은 최근 저장소를 먼저, 그 아래 그룹별 머리글(▼ 이름) + 소속 저장소.
         다시 그려도 스크롤 위치는 그대로 둔다."""
         groups = self._repo_groups()
-        grouped = {os.path.normcase(p) for paths in groups.values() for p in paths}
-        shown = [p for p in recents if os.path.normcase(p) not in grouped]
+        grouped = {self._pkey(p) for paths in groups.values() for p in paths}
+        shown = [p for p in recents if self._pkey(p) not in grouped]
         status = self._repo_status_map(shown + [p for ps in groups.values() for p in ps], use_cache)
         scroll = self.repo_list.verticalScrollBar().value()
         self.repo_list.clear()
@@ -794,7 +804,7 @@ class MainWindow(QMainWindow):
             self.repo_list.addItem(it)
 
         for path in recents:
-            if os.path.normcase(path) not in grouped:
+            if self._pkey(path) not in grouped:
                 add_repo(path)
         for name, paths in groups.items():
             head = QListWidgetItem(f"▼ {name}  ({len(paths)})")

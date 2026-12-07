@@ -158,6 +158,9 @@ QToolButton { background: transparent; border: 1px solid transparent; border-rad
 QToolButton:hover { background: %(surface_alt)s; border-color: %(border)s; }
 QToolButton:pressed, QToolButton:checked { background: %(accent_soft)s; border-color: %(accent)s; }
 QToolButton::menu-indicator { image: none; }
+QToolButton::menu-button { background: transparent; border: 0; width: 14px; border-radius: 4px; }
+QToolButton::menu-button:hover { background: %(accent_soft)s; }
+QToolButton::menu-arrow { width: 8px; height: 8px; }
 
 QPushButton { background: %(surface)s; color: %(text)s; border: 1px solid %(border_strong)s;
               border-radius: 6px; padding: 4px 14px; min-height: 18px; }
