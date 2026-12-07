@@ -40,11 +40,12 @@ PALETTES = {
         "diff_hunk_bg": "#eaf3ff", "diff_hunk_fg": "#0b5cd5",
         "diff_meta": "#6a737d", "diff_filler": "#e9edf2", "diff_nav": "#e65100",
         "gutter_bg": "#eef1f5", "gutter_fg": "#8a94a3",
-        "badge_head": "#ffe29a", "badge_head_bd": "#d98e04",
+        "badge_head": "#ffccbc", "badge_head_bd": "#bf360c",   # Material Deep Orange 100 / 900
         "badge_local": "#d5f0dc", "badge_remote": "#d6e6ff", "badge_tag": "#ecdcff",
         "badge_other": "#eceff1", "badge_bd": "#9aa5b4", "badge_text": "#1c2430",
         # 합친 배지(원격+로컬)용 진한 색 — 구간이 한눈에 갈리도록 흰 글자와 함께 쓴다
-        "badge_remote_strong": "#1f6feb", "badge_local_strong": "#1a7f37", "badge_head_strong": "#b45f06", "badge_strong_text": "#ffffff",
+        "badge_remote_strong": "#1976d2", "badge_local_strong": "#2e7d32", "badge_head_strong": "#e64a19",   # Material Blue 700 / Green 800 / Deep Orange 700
+        "badge_strong_text": "#ffffff",
         "current_bg": "#e3f5e8", "current_bd": "#2da44e",
     },
     "dark": {
@@ -70,10 +71,11 @@ PALETTES = {
         "diff_hunk_bg": "#12263f", "diff_hunk_fg": "#79c0ff",
         "diff_meta": "#8b96a5", "diff_filler": "#1a2029", "diff_nav": "#f0883e",
         "gutter_bg": "#1a2029", "gutter_fg": "#6b7686",
-        "badge_head": "#5a4410", "badge_head_bd": "#d29922",
+        "badge_head": "#bf360c", "badge_head_bd": "#ff8a65",   # Material Deep Orange 900 / 300
         "badge_local": "#17361f", "badge_remote": "#173055", "badge_tag": "#34244f",
         "badge_other": "#232b36", "badge_bd": "#4a5565", "badge_text": "#dfe5ee",
-        "badge_remote_strong": "#2f6fd0", "badge_local_strong": "#238636", "badge_head_strong": "#9a6700", "badge_strong_text": "#ffffff",
+        "badge_remote_strong": "#1976d2", "badge_local_strong": "#2e7d32", "badge_head_strong": "#d84315",   # Material Blue 700 / Green 800 / Deep Orange 800
+        "badge_strong_text": "#ffffff",
         "current_bg": "#14301c", "current_bd": "#3fb950",
     },
 }

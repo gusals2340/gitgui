@@ -66,6 +66,16 @@ def build_graph(commits: list) -> int:
             lanes.pop()
         row_max = max([node, len(lanes) - 1] + c.parent_lanes + c.passthru + c.child_lanes)
         max_idx = max(max_idx, row_max)
+
+    # 커밋하지 않은 '작업 트리' 가상 행(hash 가 빈 첫 행)에서 HEAD 커밋까지 가는 선은 아직 반영되지 않았다는 뜻으로
+    # 얇고 옅게 그리도록 표시한다(그리는 쪽: widgets.GraphDelegate.paint).
+    if commits and commits[0].hash == "" and commits[0].parents and commits[0].parent_lanes:
+        wt, col = commits[0], commits[0].parent_lanes[0]
+        for c in commits[1:]:
+            if c.hash == wt.parents[0]:
+                c.faint_up = (c.lane == col)    # HEAD 커밋의 노드 위 절반 선
+                break
+            c.faint_lane = col                  # 사이 행들을 세로로 지나는 레인
     return max_idx + 1
 
 

@@ -1472,9 +1472,16 @@ class GraphDelegate(QStyledItemDelegate):
         def color(col):
             return QColor(LANE_COLORS[col % len(LANE_COLORS)])
 
+        # 커밋하지 않은 '작업 트리' 에서 HEAD 로 가는 선은 얇고 옅게(아직 반영되지 않았다는 뜻)
+        faint_pen = QPen(theme.qc("text_muted"), 1)
+        fc = QColor(theme.qc("text_muted"))
+        fc.setAlpha(150)
+        faint_pen.setColor(fc)
+        faint_lane = getattr(commit, "faint_lane", None)
+
         # 통과 레인
         for col in commit.passthru:
-            painter.setPen(QPen(color(col), 2))
+            painter.setPen(faint_pen if col == faint_lane else QPen(color(col), 2))
             x = lane_x(col)
             painter.drawLine(x, r.top(), x, r.bottom())
 
@@ -1497,16 +1504,21 @@ class GraphDelegate(QStyledItemDelegate):
             link(lane_x(col), r.top(), nx, midy)
         # 노드 위 절반(자식 방향으로 이어지는 세로선)
         if getattr(commit, "has_child", True):   # 자식이 없는 끝 커밋은 위로 선이 이어지면 안 된다
-            painter.setPen(QPen(color(commit.lane), 2))
+            painter.setPen(faint_pen if getattr(commit, "faint_up", False) else QPen(color(commit.lane), 2))
             painter.drawLine(QPointF(nx, r.top()), QPointF(nx, midy))
         # 아래쪽(부모)으로 나가는 선
+        uncommitted = commit.hash == ""   # '작업 트리' 가상 행
         for col in commit.parent_lanes:
-            painter.setPen(QPen(color(col), 2))
+            painter.setPen(faint_pen if uncommitted else QPen(color(col), 2))
             link(nx, midy, lane_x(col), r.bottom())
 
-        # 노드
-        painter.setPen(QPen(color(commit.lane).darker(130), 1))
-        painter.setBrush(color(commit.lane))
+        # 노드('작업 트리' 는 속이 빈 옅은 원: 아직 커밋되지 않음)
+        if uncommitted:
+            painter.setPen(faint_pen)
+            painter.setBrush(Qt.NoBrush)
+        else:
+            painter.setPen(QPen(color(commit.lane).darker(130), 1))
+            painter.setBrush(color(commit.lane))
         painter.drawEllipse(int(nx - self.DOT_R), int(midy - self.DOT_R),
                             self.DOT_R * 2, self.DOT_R * 2)
 
@@ -1560,7 +1572,7 @@ class GraphDelegate(QStyledItemDelegate):
                 painter.setBrush(theme.qc("warning_soft"))
                 painter.setPen(QPen(theme.qc("warning")))
             else:
-                bg = {"head": "badge_head", "local": "badge_local",
+                bg = {"head": "badge_head_strong", "local": "badge_local",
                       "remote": "badge_remote", "tag": "badge_tag"}.get(kind, "badge_other")
                 painter.setBrush(theme.qc(bg))
                 pen = QPen(theme.qc("badge_head_bd"), 2) if kind == "head" else QPen(theme.qc("badge_bd"))
@@ -1568,7 +1580,8 @@ class GraphDelegate(QStyledItemDelegate):
                     pen.setStyle(Qt.DashLine)
                 painter.setPen(pen)
             painter.drawRoundedRect(x, r.top() + 3, w, r.height() - 6, 3, 3)
-            painter.setPen(QPen(theme.qc("warning" if kind == "more" else "badge_text")))
+            painter.setPen(QPen(theme.qc("warning" if kind == "more" else
+                                         "badge_strong_text" if kind == "head" else "badge_text")))
             painter.drawText(x + 5, midy + fm.ascent() // 2 - 1, label)
             return x + w + 4
 
@@ -1586,8 +1599,8 @@ class GraphDelegate(QStyledItemDelegate):
                 lab = _ref_label(rn, k)
                 prefix = rn[:len(rn) - len(n)]          # "origin/"
                 tail_txt = tr(f"{n} (로컬)")
-                segs[(lab, k)] = ([("HEAD → ", "head")] if k == "head" else []) + \
-                                 [(prefix, "remote"), (tail_txt, k)]
+                # 체크아웃된 곳은 ▶ 표시를 로컬 이름 앞에 붙인다("origin/" + "▶ 이름 (로컬)").
+                segs[(lab, k)] = [(prefix, "remote"), (HEAD_MARK + tail_txt if k == "head" else tail_txt, k)]
                 refs.append((lab, k))
             else:
                 refs.append((_ref_label(n, k), k))
@@ -1646,6 +1659,9 @@ class GraphDelegate(QStyledItemDelegate):
         return super().helpEvent(event, view, option, index)
 
 
+HEAD_MARK = "▶ "   # 지금 체크아웃된(현재 위치) 브랜치 배지 앞에 붙이는 재생 표시
+
+
 def _ref_label(name: str, kind: str) -> str:
     # 원격 배지는 이름에 "origin/..." 이 붙어 로컬과 구분되지만, 로컬/HEAD
     # 배지는 색만 다르고 글자로는 구분이 안 됐다 — "로컬이면 로컬이라고
@@ -1654,7 +1670,7 @@ def _ref_label(name: str, kind: str) -> str:
     # HEAD 는 노란색만으로는 "지금 체크아웃된 곳"인지 안 보인다는 지적대로 글자로 명시.
     if kind == "head":
         # 로컬인지 아닌지는 배지 폭이 모자라도 반드시 브랜치 이름 옆에 글자로 쓴다(사용자 지시).
-        return tr("HEAD (분리됨)") if name == "HEAD" else tr(f"HEAD → {name} (로컬)")
+        return HEAD_MARK + (tr("HEAD (분리됨)") if name == "HEAD" else tr(f"{name} (로컬)"))
     if kind == "local":
         return tr(f"{name} (로컬)")
     if kind == "remote_head":
