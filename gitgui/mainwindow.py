@@ -418,7 +418,7 @@ class MainWindow(QMainWindow):
         for label, key in [("라이트 테마", "light"), ("다크 테마", "dark")]:
             act = QAction(label, self, checkable=True)
             act.setChecked(key == self._theme)
-            act.triggered.connect(lambda checked, k=key: self._apply_theme(k))
+            act.triggered.connect(lambda *_, k=key: self._apply_theme(k))   # PySide 6.6/6.7(우분투)은 인자 개수를 달리 넘겨 checked 를 필수로 두면 TypeError
             theme_group.addAction(act)
             m_view.addAction(act)
 
