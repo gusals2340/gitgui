@@ -1149,7 +1149,11 @@ class MainWindow(QMainWindow):
             # 브랜치가 많아 HEAD 가 한참 아래에 있어도 찾아 내려가지 않게.
             row = next((i for i, c in enumerate(commits) if c.current), 0)
             self.log_view.selectRow(row)
-            self.log_view.scrollTo(self.log_model.index(row, 0), QAbstractItemView.PositionAtTop)
+            idx = self.log_model.index(row, 0)
+            self.log_view.scrollTo(idx, QAbstractItemView.PositionAtTop)
+            # 화면 배치가 끝나기 전에는 스크롤 범위가 모자라 어긋나므로, 배치 뒤 한 번 더 맞춘다(그 사이 다른 행을 골랐으면 그대로 둠).
+            QTimer.singleShot(0, lambda: self.log_view.currentIndex().row() == row
+                              and self.log_view.scrollTo(idx, QAbstractItemView.PositionAtTop))
             self._log_selection()
         elif refs and any(not v for v in self._ref_filter.values()):
             self.statusBar().showMessage(
