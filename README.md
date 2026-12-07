@@ -23,10 +23,13 @@ chroot 로 만들어 그 안에서 돌린다. 가상머신이 아니라서 메�
    `sudo bash setup/install_chroot.sh`
    (프록시가 필요하면 `sudo http_proxy=주소 https_proxy=주소 bash setup/install_chroot.sh`)
 2. 실행: `bash setup/gitgui.sh [저장소_경로]` — **sudo 를 붙이지 않는다.** root 로 실행하면 스크립트가 거부한다.
+   번호 메뉴가 나온다: `1` 마운트 + 프로그램 실행(프로그램을 끝내면 마운트도 자동 해제) ·
+   `2` 마운트만 · `3` 마운트 해제만 · `0` 나가기.
+   다른 앱 창이 아직 떠 있으면 마운트는 해제하지 않고 남긴다.
 
 - 저장소와 이 프로그램은 `/home`, `/tmp`, `/media`, `/mnt` 아래에 있어야 한다. 다른 곳이면
   `GITGUI_BINDS="/work" bash setup/gitgui.sh` 처럼 폴더를 더 연결한다.
-- 연결 해제: `GITGUI_UMOUNT=1 bash setup/gitgui.sh` (재부팅해도 풀린다).
+- 연결 해제: 메뉴 `3` 또는 `GITGUI_UMOUNT=1 bash setup/gitgui.sh` (재부팅해도 풀린다).
 - 앱 안의 git 은 20.04 의 git 2.25 이다(14.04 의 1.9.1 이 아님).
 - 도구 메뉴의 "탐색기에서 열기"·"터미널(cmd) 열기"는 Windows 전용이라 리눅스에서는 동작하지 않는다.
 
