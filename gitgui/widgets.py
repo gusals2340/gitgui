@@ -1524,8 +1524,9 @@ class GraphDelegate(QStyledItemDelegate):
         painter.drawEllipse(int(nx - self.DOT_R), int(midy - self.DOT_R),
                             self.DOT_R * 2, self.DOT_R * 2)
 
-        # refs 배지 + 메시지
-        x = cx0 + self._graph_px()
+        # refs 배지 + 메시지. 로그 전체의 그래프 폭이 아니라 이 행에 그려진 가장 오른쪽 선 바로 옆에서 시작한다.
+        last = max([commit.lane, *commit.passthru, *commit.child_lanes, *commit.parent_lanes])
+        x = cx0 + (last + 1) * self.COL_W + 4
         painter.setRenderHint(QPainter.Antialiasing, False)
         fm = option.fontMetrics
         if is_current:
