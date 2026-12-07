@@ -1558,7 +1558,7 @@ class GraphDelegate(QStyledItemDelegate):
         if option.widget is not None and hasattr(option.widget, "viewport"):
             right = min(right, option.widget.viewport().rect().right())
         limit = right - max(120, int((right - r.left()) * 0.25)) - tail_w
-        more_w = fm.horizontalAdvance("+99개 더") + 10
+        more_w = fm.horizontalAdvance("+99개 더 태그 +99개") + 10
         self._hidden_refs.pop(index.row(), None)
         for i, (label, kind) in enumerate(body):
             w = fm.horizontalAdvance(label) + 10
@@ -1567,7 +1567,12 @@ class GraphDelegate(QStyledItemDelegate):
             if kind != "head" and i > 0 and x + w + reserve > limit:
                 hidden = body[i:]
                 self._hidden_refs[index.row()] = [lb for lb, _k in hidden]
-                x = badge(x, f"+{len(hidden)}개 더", "more")
+                # 개수는 체크아웃 창에 나오는 브랜치만 센다(태그는 따로 "태그 +N개", 이름은 툴팁에 모두).
+                n_tag = sum(1 for _lb, k in hidden if k == "tag")
+                n_br = len(hidden) - n_tag
+                text = (f"+{n_br}개 더" if n_br else "") + (" " if n_br and n_tag else "") + \
+                       (f"태그 +{n_tag}개" if n_tag else "")
+                x = badge(x, text, "more")
                 break
             x = badge(x, label, kind)
         for label, kind in tail:
