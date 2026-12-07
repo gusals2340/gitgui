@@ -719,8 +719,8 @@ class MainWindow(QMainWindow):
         self.client = GitClient(top)
         # 브랜치 체크박스 필터는 ref 이름(예: "refs/heads/master")으로 저장되는데,
         # 저장소를 바꿔도 같은 이름이 쓰일 수 있어 이전 저장소의 필터가 그대로
-        # 적용되면서 그래프가 통째로 안 보이는 버그가 있었다. 저장소를 열 때마다 비운다.
-        self._ref_filter = {}
+        # 적용되면서 그래프가 통째로 안 보이는 버그가 있었다. 그래서 저장소별로 저장해 둔 것을 읽는다.
+        self._ref_filter = {full: False for full in self._hidden_refs().get(self._pkey(top), [])}
         self._current_commit = None
         self.setWindowTitle(f"GitGui — {top}")
         if remember:
@@ -1104,9 +1104,8 @@ class MainWindow(QMainWindow):
         on_step(2, total, tr("브랜치·태그·스태시 읽는 중"))
         refs = client.refs()
         stashes = client.stashes()
-        default = MainWindow._default_refs(refs)
-        names = [r.name for r in refs if r.kind in ("local", "remote") and ref_filter.get(r.full, r.full in default)]
-        if not default:   # 분리된 HEAD: 체크할 현재 브랜치가 없으므로 HEAD 자체를 항상 보여 준다
+        names = [r.name for r in refs if r.kind in ("local", "remote") and ref_filter.get(r.full, True)]
+        if not any(r.is_head for r in refs):   # 분리된 HEAD: 어느 브랜치에도 없을 수 있으므로 HEAD 자체를 항상 보여 준다
             names.append("HEAD")
         # 브랜치를 전부 체크 해제했으면 그래프를 비운다. log(refs=[]) 는 HEAD 를
         # 보여주므로 그대로 부르면 체크를 다 꺼도 현재 브랜치 커밋이 남는다.
@@ -1235,7 +1234,7 @@ class MainWindow(QMainWindow):
                 it.setData(0, Qt.UserRole, ("ref", r))
                 if r.kind in ("local", "remote"):
                     it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-                    checked = self._ref_filter.get(r.full, r.full in self._default_refs(refs))
+                    checked = self._ref_filter.get(r.full, True)
                     it.setCheckState(0, Qt.Checked if checked else Qt.Unchecked)
             for kind in ("local", "remote"):
                 self._update_root_checkstate(roots[kind])
@@ -1304,24 +1303,35 @@ class MainWindow(QMainWindow):
                         self._ref_filter[cdata[1].full] = (new_state == Qt.Checked)
             finally:
                 self.tree.blockSignals(False)
+            self._save_ref_filter()
             self._refresh_later()   # 이 시그널을 보낸 항목이 지워지지 않도록 신호가 끝난 뒤에 한다
             return
         kind, payload = data
         if kind == "ref" and payload.kind in ("local", "remote"):
             self._ref_filter[payload.full] = (item.checkState(0) == Qt.Checked)
+            self._save_ref_filter()
             self._refresh_later()
 
-    @staticmethod
-    def _default_refs(refs) -> set:
-        """처음에는 현재 브랜치와 그 브랜치가 추적하는 원격 브랜치만 그래프에 보여 준다."""
-        head = next((r for r in refs if r.is_head), None)
-        if head is None:
-            return set()
-        return {head.full} | {r.full for r in refs if r.kind == "remote" and r.name == head.upstream}
+    def _hidden_refs(self) -> dict:
+        """{저장소 경로 키: [체크 해제한 ref, ...]}. 목록에 없는 ref(새 브랜치 포함)는 체크 상태다."""
+        try:
+            data = json.loads(str(self.settings.value("hidden_refs", "") or "{}"))
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _save_ref_filter(self):
+        data = self._hidden_refs()
+        key = self._pkey(self.client.workdir)
+        data[key] = sorted(full for full, shown in self._ref_filter.items() if not shown)
+        if not data[key]:
+            del data[key]
+        self._set("hidden_refs", json.dumps(data, ensure_ascii=False))
 
     def _show_all_branches(self):
         if self.client:
-            self._ref_filter = {r.full: True for r in self.client.refs() if r.kind in ("local", "remote")}
+            self._ref_filter = {}
+            self._save_ref_filter()
         self._refresh_later()
 
     # --------------------------------------------------------- worktree ops
