@@ -1,31 +1,48 @@
 # -*- coding: utf-8 -*-
-"""오래 걸리는 git 작업(fetch/pull/push/merge/rebase)을 UI 스레드 밖에서 실행."""
+"""오래 걸리는 작업(fetch/pull/push/merge/rebase/저장소 찾기 …)을 UI 스레드 밖에서 실행.
+
+- run_async   : 백그라운드로 돌리고 끝나면 on_done 호출(기다리지 않음).
+- run_blocking: 백그라운드로 돌리되, 끝날 때까지 이 자리에서 기다린다(이벤트 루프는 계속 돌아
+                화면이 멈추지 않음). 일정 시간(기본 0.3초)이 넘으면 진행 팝업을 띄운다.
+                호출하는 쪽 코드는 동기 함수처럼 쓸 수 있다.
+"""
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, QThread, Signal
+import threading
+
+from PySide6.QtCore import QEventLoop, QObject, QThread, QTimer, Signal
 
 
 class GitTask(QObject):
     """콜러블 하나를 별도 스레드에서 실행하고 결과를 시그널로 보낸다."""
 
-    finished = Signal(bool, str)   # (성공?, 메시지)
-    progress = Signal(str)         # fetch/pull/push 의 --progress 출력 한 줄씩
+    finished = Signal(bool, object)   # (성공?, 결과 또는 오류 메시지)
+    progress = Signal(str)            # fetch/pull/push 의 --progress 출력 한 줄씩
+    step = Signal(int, int, str)      # (현재, 전체, 이름) — 전체가 0 이면 전체를 모름
 
-    def __init__(self, fn, *args, want_progress=False, **kwargs):
+    def __init__(self, fn, *args, want_progress=False, want_step=False, **kwargs):
         super().__init__()
         self._fn = fn
         self._args = args
         self._kwargs = kwargs
         self._want_progress = want_progress
+        self._want_step = want_step
+        self._cancel = threading.Event()
+
+    def cancel(self):
+        self._cancel.set()
 
     def run(self):
         try:
+            kw = dict(self._kwargs)
             if self._want_progress:
-                out = self._fn(*self._args, on_progress=self.progress.emit, **self._kwargs)
-            else:
-                out = self._fn(*self._args, **self._kwargs)
-            self.finished.emit(True, out or "")
-        except Exception as e:   # GitError 포함
+                kw["on_progress"] = self.progress.emit
+            if self._want_step:
+                kw["on_step"] = self.step.emit
+                kw["is_cancelled"] = self._cancel.is_set
+            out = self._fn(*self._args, **kw)
+            self.finished.emit(True, "" if out is None else out)
+        except Exception as e:   # GitError, Cancelled 포함
             self.finished.emit(False, str(e))
 
 
@@ -39,13 +56,14 @@ class _Cleanup(QObject):
     parent 를 부모로 둬서 그대로 상속)로 Qt 가 자동으로 큐잉해 준다.
     """
 
-    def __init__(self, parent, thread, task, on_done, on_progress=None):
+    def __init__(self, parent, thread, task, on_done, on_progress=None, on_step=None):
         super().__init__(parent)
         self._parent = parent
         self._thread = thread
         self._task = task
         self._on_done = on_done
         self._on_progress = on_progress
+        self._on_step = on_step
 
     def run(self, ok, msg):
         self._thread.quit()
@@ -64,26 +82,79 @@ class _Cleanup(QObject):
         if self._on_progress:
             self._on_progress(line)
 
+    def on_step(self, cur, total, name):
+        if self._on_step:
+            self._on_step(cur, total, name)
 
-def run_async(parent, fn, *args, on_done=None, on_progress=None, **kwargs):
+
+def run_async(parent, fn, *args, on_done=None, on_progress=None, on_step=None, **kwargs):
     """fn 을 스레드로 돌리고 끝나면 on_done(ok, msg) 를 메인스레드에서 호출한다.
 
     on_progress 를 주면 fn 이 on_progress=콜백 인자를 받는다고 보고(fetch/pull/push
     전용), 그 콜백이 보내는 줄을 메인 스레드의 on_progress(line) 로 그대로 전달한다.
+    on_step 을 주면 fn 이 on_step(현재, 전체, 이름) 과 is_cancelled() 콜백을 받는다고 보고
+    진행 단계를 메인 스레드의 on_step 으로 전달한다. 반환한 스레드의 gg_task.cancel() 로 취소를 요청한다.
     QThread/객체 수명을 parent 에 매달아 GC 로 사라지지 않게 한다.
     """
     thread = QThread(parent)
-    task = GitTask(fn, *args, want_progress=on_progress is not None, **kwargs)
+    task = GitTask(fn, *args, want_progress=on_progress is not None,
+                   want_step=on_step is not None, **kwargs)
     task.moveToThread(thread)
     thread.started.connect(task.run)
+    thread.gg_task = task
 
-    cleanup = _Cleanup(parent, thread, task, on_done, on_progress)
+    cleanup = _Cleanup(parent, thread, task, on_done, on_progress, on_step)
     task.finished.connect(cleanup.run)
     if on_progress:
         task.progress.connect(cleanup.on_progress)
+    if on_step:
+        task.step.connect(cleanup.on_step)
 
     if not hasattr(parent, "_tasks"):
         parent._tasks = set()
     parent._tasks.add((thread, task))
     thread.start()
     return thread
+
+
+def run_blocking(parent, fn, label, *, delay_ms=300, cancelable=False,
+                 use_step=False, use_line=False, show_command=True):
+    """fn 을 백그라운드로 돌리고 끝날 때까지 기다린 뒤 (성공?, 결과/오류 메시지) 를 돌려준다.
+
+    기다리는 동안 이벤트 루프가 돌아 화면은 멈추지 않는다. delay_ms 가 지나도 안 끝나면
+    진행 팝업(진행 막대·경과 시간·진행 상태)을 띄운다. 팝업은 창 전체를 막아(모달) 작업이
+    겹치지 않게 한다. fn 에 대한 약속:
+      use_step=True  → fn(on_step=, is_cancelled=) 로 호출되고 on_step(현재, 전체, 이름) 으로 진행을 알린다.
+      use_line=True  → fn(on_progress=) 로 호출되고 git --progress 줄을 알린다.
+      둘 다 아니면 진행 상태 칸에 지금 실행 중인 git 명령을 보여준다(show_command).
+    fn 은 백그라운드 스레드에서 돌므로 화면 위젯을 건드리면 안 된다.
+    """
+    from .gitclient import GitClient
+    from .widgets import ProgressDialog
+
+    dlg = ProgressDialog(parent, label, cancelable=cancelable, modal=True,
+                         status_provider=(lambda: GitClient.last_command)
+                         if show_command and not (use_step or use_line) else None)
+    result = {}
+    loop = QEventLoop(parent)
+    timer = QTimer(parent)
+    timer.setSingleShot(True)
+    timer.timeout.connect(dlg.show)
+
+    def _done(ok, msg):
+        result["ok"], result["msg"] = ok, msg
+        timer.stop()
+        dlg.finish()
+        loop.quit()
+
+    thread = run_async(parent, fn, on_done=_done,
+                       on_progress=dlg.update_line if use_line else None,
+                       on_step=dlg.update_step if use_step else None)
+    dlg.canceled.connect(thread.gg_task.cancel)
+    timer.start(delay_ms)
+    if "ok" not in result:
+        loop.exec()
+    dlg.deleteLater()
+    timer.deleteLater()
+    loop.deleteLater()
+    return result["ok"], result["msg"]

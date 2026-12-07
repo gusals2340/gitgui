@@ -6,8 +6,9 @@ import difflib
 import html
 import os
 import re
+import time
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap,
                            QPolygonF, QTextBlockFormat, QTextCharFormat, QTextCursor)
 from PySide6.QtWidgets import (QComboBox, QDialog,
@@ -883,27 +884,93 @@ class TextDialog(QDialog):
 
 
 class ProgressDialog(QDialog):
-    """fetch/pull/push 가 git --progress 로 내보내는 줄을 실시간으로 보여주는 창.
+    """오래 걸리는 작업의 진행 상황을 보여주는 창(진행 막대 + 진행률 + 진행 상태 + 경과 시간).
 
-    퍼센트("45%")가 보이면 그 값으로 진행바를 채우고, 아직 안 보이면(압축 전
-    단계 등) 진행바를 불확정(인디터미닛) 모드로 돌린다.
+    진행 정보는 세 가지 중 하나로 들어온다.
+      - update_line(줄): git --progress 줄. 퍼센트("45%")가 보이면 그 값으로 막대를 채우고,
+        안 보이면(압축 전 단계 등) 막대를 불확정(인디터미닛) 모드로 돌린다.
+      - update_step(현재, 전체, 이름): "3/12  이름" 형태. 전체가 0 이면 전체를 모르는 작업이라 불확정 막대.
+      - status_provider(): 진행 정보가 따로 없는 작업에서, 0.3초마다 읽어 진행 상태 칸에 보여줄 글
+        (예: 지금 실행 중인 git 명령).
+    modal=True 면 작업이 끝날 때까지 다른 창을 막는다(닫기 버튼·Esc 무시). cancelable=True 면
+    "취소" 버튼이 생기고, 누르면 canceled 시그널만 보낸다(작업이 스스로 멈춘다).
     """
 
     _PERCENT = re.compile(r"(\d{1,3})%")
+    canceled = Signal()
 
-    def __init__(self, parent, title: str):
+    def __init__(self, parent, title: str, *, cancelable: bool = False, modal: bool = False,
+                 status_provider=None):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.setModal(False)
-        self.resize(440, 120)
+        self.setWindowModality(Qt.ApplicationModal if modal else Qt.NonModal)
+        self.resize(480, 140)
+        self._cancelable = cancelable
+        self._locked = modal and not cancelable
+        self._cancel_sent = False
+        self._status_provider = status_provider
+        self._has_detail = False
+        self._t0 = time.monotonic()
+        if self._locked:
+            self.setWindowFlag(Qt.WindowCloseButtonHint, False)
         lay = QVBoxLayout(self)
         self.label = QLabel("준비 중…")
+        self.label.setWordWrap(True)
         lay.addWidget(self.label)
         self.bar = QProgressBar()
         self.bar.setRange(0, 0)
         lay.addWidget(self.bar)
+        row = QHBoxLayout()
+        self.time_label = QLabel("경과 0초")
+        row.addWidget(self.time_label)
+        row.addStretch(1)
+        if cancelable:
+            self.cancel_btn = QPushButton("취소")
+            self.cancel_btn.clicked.connect(self.reject)
+            row.addWidget(self.cancel_btn)
+        lay.addLayout(row)
+        self._tick = QTimer(self)
+        self._tick.setInterval(300)
+        self._tick.timeout.connect(self._on_tick)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._on_tick()
+        self._tick.start()
+
+    def hideEvent(self, e):
+        self._tick.stop()
+        super().hideEvent(e)
+
+    def _on_tick(self):
+        sec = int(time.monotonic() - self._t0)
+        self.time_label.setText(f"경과 {sec // 60}분 {sec % 60}초" if sec >= 60 else f"경과 {sec}초")
+        if self._status_provider and not self._has_detail:
+            text = self._status_provider()
+            if text:
+                self.label.setText(text)
+
+    def reject(self):
+        if self._cancelable:
+            if not self._cancel_sent:
+                self._cancel_sent = True
+                self.cancel_btn.setEnabled(False)
+                self.cancel_btn.setText("취소 중…")
+                self.label.setText("취소하는 중…")
+                self._has_detail = True
+                self.canceled.emit()
+            return
+        if self._locked:
+            return
+        super().reject()
+
+    def finish(self):
+        """작업이 끝났을 때 창을 닫는다(잠금·취소 처리를 건너뜀)."""
+        self._tick.stop()
+        self.accept()
 
     def update_line(self, line: str):
+        self._has_detail = True
         self.label.setText(line)
         m = self._PERCENT.search(line)
         if m:
@@ -911,6 +978,18 @@ class ProgressDialog(QDialog):
             self.bar.setValue(min(100, int(m.group(1))))
         else:
             self.bar.setRange(0, 0)
+
+    def update_step(self, cur: int, total: int, name: str):
+        if self._cancel_sent:
+            return
+        self._has_detail = True
+        if total > 0:
+            self.bar.setRange(0, total)
+            self.bar.setValue(min(cur, total))
+            self.label.setText(f"{cur}/{total}  {name}")
+        else:
+            self.bar.setRange(0, 0)
+            self.label.setText(name)
 
 
 class GitignoreDialog(QDialog):

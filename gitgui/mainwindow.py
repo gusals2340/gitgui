@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from PySide6.QtCore import QSettings, QSize, Qt
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QIcon,
@@ -22,13 +23,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QToolButton, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
-from .gitclient import Commit, GitClient, GitError
+from .gitclient import Cancelled, Commit, GitClient, GitError
 from .models import FileChangeModel, LogModel
 from .widgets import (CheckListDialog, CheckoutDialog, CloneDialog, ConflictResolveDialog,
                       DiffPanel, GitignoreDialog, GraphDelegate, InteractiveRebaseDialog,
                       ProgressDialog, RemoteManagerDialog, RepoSettingsDialog, TextDialog,
                       WorktreeAddDialog, _parse_refs, action_icon, avatar_pixmap)
-from .workers import run_async
+from .workers import run_async, run_blocking
 
 
 def _dark_palette() -> QPalette:
@@ -57,6 +58,7 @@ class MainWindow(QMainWindow):
         self.resize(1180, 760)
         self.settings = QSettings("gitgui", "GitGui")
         self.client: GitClient | None = None
+        self._repo_status_cache: dict = {}   # normcase(경로) -> (색, 설명, 브랜치). 저장소 목록 상태 점용
         self._ref_filter: dict = {}   # ref.full -> 로그 그래프에 포함할지(체크박스 상태)
         self._current_commit: str | None = None   # 우측 파일 패널이 보여주는 커밋 해시
         self._current_op: str = ""   # 진행 중인 merge/rebase/cherry-pick ("" 면 없음)
@@ -532,11 +534,15 @@ class MainWindow(QMainWindow):
         root = QFileDialog.getExistingDirectory(self, "저장소를 찾을 상위 폴더", os.path.expanduser("~"))
         if not root:
             return
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            found = GitClient.find_repos(root)
-        finally:
-            QApplication.restoreOverrideCursor()
+        # 폴더를 훑는 동안 진행 팝업(찾은 개수 + 지금 보는 폴더, 취소 버튼)을 바로 띄운다.
+        ok, found = run_blocking(
+            self, lambda on_step, is_cancelled: GitClient.find_repos(
+                root, on_step=on_step, is_cancelled=is_cancelled),
+            "저장소 찾기", delay_ms=0, cancelable=True, use_step=True)
+        if not ok:
+            if found != str(Cancelled()):
+                QMessageBox.critical(self, "저장소 찾기 실패", found)
+            return
         known = {os.path.normcase(p) for p in self._recent_repos()}
         new = [p for p in found if os.path.normcase(p) not in known]
         if not new:
@@ -547,7 +553,9 @@ class MainWindow(QMainWindow):
             return
         recents = dlg.checked_items() + self._recent_repos()
         self.settings.setValue("recent_repos", recents[:max(self.MAX_RECENT, len(dlg.checked_items()))])
-        self._populate_repo_list(self._recent_repos(), current=self.client.workdir if self.client else "")
+        # 새로 등록한 저장소만 상태를 읽는다 — "3/12  저장소이름" 진행 팝업이 뜬다.
+        self._populate_repo_list(self._recent_repos(), current=self.client.workdir if self.client else "",
+                                 use_cache=True)
 
     def _close_repo(self):
         """현재 저장소를 닫고 빈 화면으로(목록에는 남김)."""
@@ -593,24 +601,22 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, "워크트리 제거",
                                 f"워크트리 폴더를 삭제합니다(브랜치와 커밋은 남음):\n{path}") != QMessageBox.Yes:
             return
-        try:
-            self.client.worktree_remove(path)
-        except GitError as e:
+        ok, err = run_blocking(self, lambda: self.client.worktree_remove(path), "워크트리 제거")
+        if not ok:
             if QMessageBox.warning(self, "워크트리 제거",
-                                   f"{e}\n\n커밋 안 된 변경이 있을 수 있습니다. 강제로 제거할까요(변경 사라짐)?",
+                                   f"{err}\n\n커밋 안 된 변경이 있을 수 있습니다. 강제로 제거할까요(변경 사라짐)?",
                                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
-            self._do(lambda: self.client.worktree_remove(path, force=True))
+            self._do(lambda: self.client.worktree_remove(path, force=True), "워크트리 강제 제거")
             return
         self.refresh()
 
     def _prune_worktrees(self):
         if not self.client:
             return
-        try:
-            out = self.client.worktree_prune()
-        except GitError as e:
-            QMessageBox.critical(self, "워크트리 정리 실패", str(e))
+        ok, out = run_blocking(self, self.client.worktree_prune, "워크트리 정리")
+        if not ok:
+            QMessageBox.critical(self, "워크트리 정리 실패", out)
             return
         QMessageBox.information(self, "워크트리 정리", out.strip() or "정리할 워크트리가 없습니다.")
 
@@ -640,11 +646,13 @@ class MainWindow(QMainWindow):
         dlg = RepoSettingsDialog(self, local, glob)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
+        values = dlg.values()   # 백그라운드 스레드에서 위젯을 읽지 않도록 미리 꺼내 둔다
+
         def apply():
-            for k, v in dlg.values().items():
+            for k, v in values.items():
                 if v != local.get(k, ""):
                     self.client.config_set(k, v, "local")
-        self._do(apply)
+        self._do(apply, "저장소 설정 저장")
 
     def _edit_git_config(self, scope: str):
         if not self.client and scope == "local":
@@ -689,13 +697,34 @@ class MainWindow(QMainWindow):
         자리 그대로 둔다 — 클릭할 때마다 제멋대로 맨 위로 튀어 오르면 안 된다.
         """
         recents = self._recent_repos()
-        already_listed = any(os.path.normcase(r) == os.path.normcase(path) for r in recents)
+        norm = os.path.normcase(path)
+        in_group = any(os.path.normcase(p) == norm for ps in self._repo_groups().values() for p in ps)
+        already_listed = in_group or any(os.path.normcase(r) == norm for r in recents)
+        if not reorder and already_listed:
+            # 목록에서 클릭한 경우: 순서·스크롤을 건드리지 않고 표시만 옮긴다(다시 그리지 않음).
+            self._mark_current_repo(path)
+            return
         if reorder or not already_listed:
             recents = [r for r in recents if os.path.normcase(r) != os.path.normcase(path)]
             recents.insert(0, path)
         recents = recents[:self.MAX_RECENT]
         self.settings.setValue("recent_repos", recents)
         self._populate_repo_list(recents, current=path)
+
+    def _mark_current_repo(self, path: str):
+        """목록을 다시 그리지 않고 현재 저장소 항목만 굵게 + 선택으로 바꾼다(스크롤 위치 유지)."""
+        cur = os.path.normcase(path)
+        for i in range(self.repo_list.count()):
+            it = self.repo_list.item(i)
+            p = it.data(Qt.UserRole)
+            if not p:
+                continue
+            is_cur = os.path.normcase(p) == cur
+            f = it.font()
+            f.setBold(is_cur)
+            it.setFont(f)
+            if is_cur:
+                it.setSelected(True)
 
     MAX_RECENT = 30   # 그룹에 넣지 않은 최근 저장소 최대 개수
 
@@ -712,16 +741,43 @@ class MainWindow(QMainWindow):
 
     def _save_repo_groups(self, groups: dict):
         self.settings.setValue("repo_groups", json.dumps(groups, ensure_ascii=False))
-        self._populate_repo_list(self._recent_repos(), current=self.client.workdir if self.client else "")
+        self._populate_repo_list(self._recent_repos(), current=self.client.workdir if self.client else "",
+                                 use_cache=True)
 
-    def _populate_repo_list(self, recents, current: str):
-        """그룹에 안 넣은 최근 저장소를 먼저, 그 아래 그룹별 머리글(▼ 이름) + 소속 저장소."""
-        self.repo_list.clear()
+    def _repo_status_map(self, paths, use_cache: bool) -> dict:
+        """{경로: (색, 설명, 브랜치)}. 읽어야 할 저장소는 4개씩 동시에 백그라운드로 읽고
+        "3/12  저장소이름" 형태의 진행 팝업을 띄운다(use_cache 면 이미 읽은 것은 건너뜀)."""
+        cache = self._repo_status_cache
+        todo = list(dict.fromkeys(p for p in paths
+                                  if not (use_cache and os.path.normcase(p) in cache)))
+        if todo:
+            def work(on_step=None, is_cancelled=None):
+                out, total = {}, len(todo)
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    futs = {pool.submit(self._repo_status_dot, p): p for p in todo}
+                    for n, fut in enumerate(as_completed(futs), 1):
+                        p = futs[fut]
+                        out[os.path.normcase(p)] = fut.result()
+                        on_step(n, total, os.path.basename(p.rstrip("\\/")) or p)
+                return out
+            ok, res = run_blocking(self, work, "저장소 상태 읽는 중", use_step=True)
+            if ok:
+                cache.update(res)
+        unknown = ("#9e9e9e", "상태를 읽지 못함", "")
+        return {p: cache.get(os.path.normcase(p), unknown) for p in paths}
+
+    def _populate_repo_list(self, recents, current: str, use_cache: bool = False):
+        """그룹에 안 넣은 최근 저장소를 먼저, 그 아래 그룹별 머리글(▼ 이름) + 소속 저장소.
+        다시 그려도 스크롤 위치는 그대로 둔다."""
         groups = self._repo_groups()
         grouped = {os.path.normcase(p) for paths in groups.values() for p in paths}
+        shown = [p for p in recents if os.path.normcase(p) not in grouped]
+        status = self._repo_status_map(shown + [p for ps in groups.values() for p in ps], use_cache)
+        scroll = self.repo_list.verticalScrollBar().value()
+        self.repo_list.clear()
 
         def add_repo(path, indent=""):
-            color, tip, branch = self._repo_status_dot(path)
+            color, tip, branch = status[path]
             it = QListWidgetItem(indent + self._repo_label(path, branch))
             it.setData(Qt.UserRole, path)
             it.setIcon(self._dot_icon(color))
@@ -747,6 +803,7 @@ class MainWindow(QMainWindow):
             self.repo_list.addItem(head)
             for path in paths:
                 add_repo(path, "    ")
+        self.repo_list.verticalScrollBar().setValue(scroll)
 
     def _add_repo_group(self):
         name, ok = QInputDialog.getText(self, "그룹 추가", "새 그룹 이름:")
@@ -825,31 +882,41 @@ class MainWindow(QMainWindow):
         name = os.path.basename(path.rstrip("\\/")) or path
         return f"{name} ({branch})" if branch else name
 
-    def _update_current_repo_label(self, branch: str):
-        """새로고침(체크아웃 등) 뒤 목록의 현재 저장소 항목 브랜치명을 갱신."""
+    def _update_current_repo_label(self, st):
+        """새로고침(체크아웃 등) 뒤 목록의 현재 저장소 항목의 브랜치명·상태 점을 갱신."""
+        status = self._status_dot_of(st)
+        color, tip, branch = status
         cur = os.path.normcase(self.client.workdir)
+        self._repo_status_cache[cur] = status
         for i in range(self.repo_list.count()):
             it = self.repo_list.item(i)
             path = it.data(Qt.UserRole)
             if path and os.path.normcase(path) == cur:
                 indent = it.text()[:len(it.text()) - len(it.text().lstrip())]
                 it.setText(indent + self._repo_label(path, branch))
+                it.setIcon(self._dot_icon(color))
+                it.setToolTip(f"{path}\n{tip}")
+
+    @staticmethod
+    def _status_dot_of(st) -> tuple:
+        """상태 → (색, 설명, 체크아웃된 브랜치). 변경 있음/동기화 필요/정상."""
+        if st.unstaged or st.staged or st.conflicts:
+            return "#fb8c00", "커밋되지 않은 변경 있음", st.branch
+        if st.ahead or st.behind:
+            return "#1e88e5", f"동기화 필요 (↑{st.ahead} ↓{st.behind})", st.branch
+        return "#43a047", "정상 (최신, 변경 없음)", st.branch
 
     @staticmethod
     def _repo_status_dot(path: str) -> tuple:
         """최근 저장소 목록의 상태 표시: (색, 설명, 체크아웃된 브랜치).
-        닫힘(경로 없음)/변경 있음/동기화 필요/정상."""
+        닫힘(경로 없음)/변경 있음/동기화 필요/정상. 백그라운드 스레드에서도 불린다."""
         if not os.path.isdir(path):
             return "#9e9e9e", "경로를 찾을 수 없음 (닫힘)", ""
         try:
             st = GitClient(path).status()
         except (GitError, OSError):
             return "#9e9e9e", "git 저장소가 아님", ""
-        if st.unstaged or st.staged or st.conflicts:
-            return "#fb8c00", "커밋되지 않은 변경 있음", st.branch
-        if st.ahead or st.behind:
-            return "#1e88e5", f"동기화 필요 (↑{st.ahead} ↓{st.behind})", st.branch
-        return "#43a047", "정상 (최신, 변경 없음)", st.branch
+        return MainWindow._status_dot_of(st)
 
     def _repo_list_clicked(self, item: QListWidgetItem):
         path = item.data(Qt.UserRole)
@@ -857,15 +924,21 @@ class MainWindow(QMainWindow):
             self.open_repo(path, reorder=False)
 
     # ------------------------------------------------------------- refresh
-    def _checked_ref_names(self, refs) -> list:
-        return [r.name for r in refs
-                if r.kind in ("local", "remote") and self._ref_filter.get(r.full, True)]
-
     def refresh(self):
+        """git 정보를 백그라운드로 읽고(0.3초가 넘으면 "1/4 …" 진행 팝업), 화면에는 메인 스레드에서 반영."""
         if not self.client:
             return
+        client, ref_filter = self.client, dict(self._ref_filter)
+        ok, data = run_blocking(
+            self, lambda on_step, is_cancelled: self._collect_refresh(client, ref_filter, on_step),
+            "새로고침", use_step=True)
+        if not ok:
+            QMessageBox.critical(self, "git 오류", data)
+            return
+        if client is not self.client:   # 기다리는 사이 다른 저장소로 바뀌었으면 버린다
+            return
         try:
-            self._refresh_impl()
+            self._apply_refresh(data)
         except Exception as e:
             from . import crashlog
             crashlog.log_exception(*sys.exc_info(), context="refresh()")
@@ -873,22 +946,31 @@ class MainWindow(QMainWindow):
                 self, "내부 오류",
                 f"새로고침 중 예상치 못한 오류가 발생했습니다(로그에 남겼습니다):\n\n{e}")
 
-    def _refresh_impl(self):
-        try:
-            st = self.client.status()
-            refs = self.client.refs()
-            stashes = self.client.stashes()
-            names = self._checked_ref_names(refs)
-            # 브랜치를 전부 체크 해제했으면 그래프를 비운다. log(refs=[]) 는 HEAD 를
-            # 보여주므로 그대로 부르면 체크를 다 꺼도 현재 브랜치 커밋이 남는다.
-            all_off = not names and any(r.kind in ("local", "remote") for r in refs)
-            commits = [] if all_off else self.client.log(refs=names)
-            op = self.client.current_operation()
-        except GitError as e:
-            QMessageBox.critical(self, "git 오류", str(e))
-            return
+    @staticmethod
+    def _collect_refresh(client, ref_filter: dict, on_step) -> dict:
+        """백그라운드 스레드에서 도는 부분: git 만 부르고 화면 위젯은 건드리지 않는다."""
+        total = 4
+        on_step(1, total, "작업 트리 상태 읽는 중")
+        st = client.status()
+        on_step(2, total, "브랜치·태그·스태시 읽는 중")
+        refs = client.refs()
+        stashes = client.stashes()
+        names = [r.name for r in refs if r.kind in ("local", "remote") and ref_filter.get(r.full, True)]
+        # 브랜치를 전부 체크 해제했으면 그래프를 비운다. log(refs=[]) 는 HEAD 를
+        # 보여주므로 그대로 부르면 체크를 다 꺼도 현재 브랜치 커밋이 남는다.
+        all_off = not names and any(r.kind in ("local", "remote") for r in refs)
+        on_step(3, total, "커밋 기록 읽는 중")
+        commits = [] if all_off else client.log(refs=names)
+        on_step(4, total, "진행 중인 작업 확인 중")
+        op = client.current_operation()
+        changed = st.unstaged or st.staged or st.conflicts
+        head = "" if changed else client.head_hash()
+        return {"st": st, "refs": refs, "stashes": stashes, "commits": commits, "op": op, "head": head}
 
-        self._update_current_repo_label(st.branch)
+    def _apply_refresh(self, data: dict):
+        st, refs, stashes = data["st"], data["refs"], data["stashes"]
+        commits, op = data["commits"], data["op"]
+        self._update_current_repo_label(st)
         self.unstaged_model.set_items(st.unstaged + st.conflicts)
         self.staged_model.set_items(st.staged)
 
@@ -901,7 +983,7 @@ class MainWindow(QMainWindow):
                        subject=f"작업 트리 ({len(changed)}개 변경)", current=True)
             commits = [wt] + commits
         else:
-            head = self.client.head_hash()
+            head = data["head"]
             for c in commits:
                 if c.hash == head:
                     c.current = True
@@ -1132,6 +1214,14 @@ class MainWindow(QMainWindow):
         if not fc:
             return
         menu = QMenu(self)
+        # 작업 트리 목록(변경됨/스테이지됨)에서는 기본 동작을 맨 위에 둔다. 선택한 파일 전부에 적용된다.
+        if view is self.unstaged_view:
+            menu.addAction("스테이지에 올리기  (Ctrl+T)", self.stage_selected)
+            menu.addAction("되돌리기(변경 버림)…", self.discard_selected)
+            menu.addSeparator()
+        elif view is self.staged_view:
+            menu.addAction("언스테이지(스테이지에서 내리기)  (Ctrl+U)", self.unstage_selected)
+            menu.addSeparator()
         if fc.conflicted:
             menu.addAction("충돌 해결…", lambda: self._resolve_conflict(fc.path))
             menu.addSeparator()
@@ -1140,28 +1230,25 @@ class MainWindow(QMainWindow):
         menu.exec(view.viewport().mapToGlobal(pos))
 
     def _show_blame(self, path):
-        try:
-            text = self.client.blame(path)
-        except GitError as e:
-            QMessageBox.critical(self, "Blame 실패", str(e))
+        ok, text = run_blocking(self, lambda: self.client.blame(path), f"Blame — {path}")
+        if not ok:
+            QMessageBox.critical(self, "Blame 실패", text)
             return
         TextDialog(self, f"Blame — {path}", text or "(내용 없음, 추적되지 않는 파일일 수 있습니다)").exec()
 
     def _show_reflog(self):
         if not self.client:
             return
-        try:
-            text = self.client.reflog()
-        except GitError as e:
-            QMessageBox.critical(self, "Reflog 실패", str(e))
+        ok, text = run_blocking(self, self.client.reflog, "Reflog")
+        if not ok:
+            QMessageBox.critical(self, "Reflog 실패", text)
             return
         TextDialog(self, "Reflog", text or "(이력 없음)").exec()
 
     def _show_file_log(self, path):
-        try:
-            text = self.client.file_log(path)
-        except GitError as e:
-            QMessageBox.critical(self, "파일 히스토리 실패", str(e))
+        ok, text = run_blocking(self, lambda: self.client.file_log(path), f"파일 히스토리 — {path}")
+        if not ok:
+            QMessageBox.critical(self, "파일 히스토리 실패", text)
             return
         TextDialog(self, f"파일 히스토리 — {path}", text or "(이력 없음)").exec()
 
@@ -1178,22 +1265,20 @@ class MainWindow(QMainWindow):
         if not self.staged_model.rowCount() and not amend:
             QMessageBox.information(self, "안내", "스테이지된 변경이 없습니다.")
             return
-        try:
-            self.client.commit(msg, amend=amend)
-        except GitError as e:
-            QMessageBox.critical(self, "커밋 실패", str(e))
+        ok, err = run_blocking(self, lambda: self.client.commit(msg, amend=amend), "커밋")
+        if not ok:
+            QMessageBox.critical(self, "커밋 실패", err)
             return
         self.commit_msg.clear()
         self.amend_cb.setChecked(False)
         self.refresh()
 
-    def _do(self, fn) -> bool:
-        ok = True
-        try:
-            fn()
-        except GitError as e:
-            ok = False
-            QMessageBox.critical(self, "git 오류", str(e))
+    def _do(self, fn, label: str = "작업 진행 중") -> bool:
+        """git 작업 fn 을 백그라운드로 돌리고 끝날 때까지 기다린다. 0.3초가 넘으면 진행 팝업
+        (진행 막대 · 경과 시간 · 지금 실행 중인 git 명령)을 띄운다. 끝나면 새로고침."""
+        ok, msg = run_blocking(self, fn, label)
+        if not ok:
+            QMessageBox.critical(self, "git 오류", msg)
         self.refresh()
         return ok
 
@@ -1608,7 +1693,10 @@ class MainWindow(QMainWindow):
     def _clean_untracked(self):
         if not self.client:
             return
-        targets = self.client.clean_preview()
+        ok, targets = run_blocking(self, self.client.clean_preview, "정리할 파일 찾는 중")
+        if not ok:
+            QMessageBox.critical(self, "정리 실패", targets)
+            return
         if not targets:
             QMessageBox.information(self, "정리", "지울 추적 안 되는 파일이 없습니다.")
             return
@@ -1641,10 +1729,9 @@ class MainWindow(QMainWindow):
         b = a and self._pick("비교", f"'{a}' 와 비교할 대상(오른쪽):", names)
         if not b:
             return
-        try:
-            text = self.client.diff_refs(a, b)
-        except GitError as e:
-            QMessageBox.critical(self, "비교 실패", str(e))
+        ok, text = run_blocking(self, lambda: self.client.diff_refs(a, b), f"비교 — {a} ↔ {b}")
+        if not ok:
+            QMessageBox.critical(self, "비교 실패", text)
             return
         self.diff_panel.show_text(text or f"(차이 없음: {a} ↔ {b})")
         self.statusBar().showMessage(f"비교: {a} → {b}", 5000)
@@ -1662,10 +1749,9 @@ class MainWindow(QMainWindow):
     def _run_report(self, title, fn):
         if not self.client:
             return
-        try:
-            out = fn()
-        except GitError as e:
-            QMessageBox.critical(self, f"{title} 실패", str(e))
+        ok, out = run_blocking(self, fn, title)   # gc·fsck 처럼 오래 걸리는 작업
+        if not ok:
+            QMessageBox.critical(self, f"{title} 실패", out)
             return
         TextDialog(self, title, (out or "").strip() or "문제 없음").exec()
 

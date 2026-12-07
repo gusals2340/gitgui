@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -110,13 +111,24 @@ class RepoStatus:
         return not (self.staged or self.unstaged or self.conflicts)
 
 
+class Cancelled(Exception):
+    """사용자가 진행 팝업에서 취소를 눌러 작업이 멈췄다."""
+
+    def __init__(self):
+        super().__init__("취소됨")
+
+
 class GitClient:
+    # 지금 실행 중인 git 명령(진행 팝업의 진행 상태 칸에 보여줌). 문자열 대입이라 스레드 간 읽기 안전.
+    last_command = ""
+
     def __init__(self, workdir: str):
         self.workdir = os.path.abspath(workdir)
 
     # ------------------------------------------------------------------ core
     def _run(self, *args, check=True, stdin_text=None) -> str:
         cmd = ["git", "-c", "core.quotepath=false", "-c", "color.ui=false", *args]
+        GitClient.last_command = "git " + " ".join(args)[:100]
         proc = subprocess.run(
             cmd, cwd=self.workdir, input=stdin_text,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -194,15 +206,27 @@ class GitClient:
                                                  on_progress=on_progress)
 
     @staticmethod
-    def find_repos(root: str, max_depth: int = 4) -> list:
-        """root 아래(최대 max_depth 단계)에서 .git 이 있는 폴더를 찾는다(파일 시스템만 봄)."""
+    def find_repos(root: str, max_depth: int = 4, on_step=None, is_cancelled=None) -> list:
+        """root 아래(최대 max_depth 단계)에서 .git 이 있는 폴더를 찾는다(파일 시스템만 봄).
+
+        on_step(찾은 개수, 0, 안내 글): 진행 팝업용(전체 폴더 수를 미리 알 수 없어 전체는 0).
+        is_cancelled(): True 를 돌려주면 Cancelled 를 일으켜 멈춘다."""
         found = []
         root = os.path.abspath(root)
         base_depth = root.rstrip("\\/").count(os.sep)
         skip = {"node_modules", ".venv", "venv", "__pycache__", ".git"}
+        last_emit = 0.0
         for cur, dirs, files in os.walk(root):
+            if is_cancelled and is_cancelled():
+                raise Cancelled()
+            now = time.monotonic()
+            if on_step and now - last_emit > 0.05:   # 폴더마다 보내면 화면이 밀리므로 0.05초 간격
+                last_emit = now
+                on_step(len(found), 0, f"찾은 저장소 {len(found)}개 — 검사 중: {cur}")
             if ".git" in dirs or ".git" in files:
                 found.append(cur)
+                if on_step:
+                    on_step(len(found), 0, f"찾은 저장소 {len(found)}개 — 방금 찾음: {os.path.basename(cur) or cur}")
                 dirs[:] = []          # 저장소 안쪽은 더 들어가지 않음(서브모듈은 별도 메뉴)
                 continue
             if cur.count(os.sep) - base_depth >= max_depth:

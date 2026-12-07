@@ -98,7 +98,8 @@ run_app() {
         LANG=ko_KR.UTF-8 LC_ALL=ko_KR.UTF-8 \
         QT_QPA_PLATFORM=xcb QT_XCB_GL_INTEGRATION=none \
         PATH=/usr/local/bin:/usr/bin:/bin \
-        python3 "$HERE/run.py" "${ARGS[@]}"
+        python3 "$HERE/run.py" "${ARGS[@]}" \
+        2> >(grep --line-buffered -v 'OpenType support missing' >&2)   # 글꼴 경고(동작에 영향 없음)만 거른다
 }
 
 while true; do
