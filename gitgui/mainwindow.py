@@ -532,8 +532,9 @@ class MainWindow(QMainWindow):
             if found != str(Cancelled()):
                 QMessageBox.critical(self, "저장소 찾기 실패", found)
             return
-        known = {os.path.normcase(p) for p in self._recent_repos()}
-        new = [p for p in found if os.path.normcase(p) not in known]
+        known = {self._pkey(p) for p in self._recent_repos()} | \
+            {self._pkey(q) for ps in self._repo_groups().values() for q in ps}
+        new = [p for p in found if self._pkey(p) not in known]
         if not new:
             QMessageBox.information(self, "저장소 찾기", "새로 추가할 저장소를 찾지 못했습니다.")
             return
@@ -756,9 +757,25 @@ class MainWindow(QMainWindow):
     def _repo_groups(self) -> dict:
         """{그룹 이름: [경로, ...]} (순서 유지). QSettings 에는 JSON 문자열로 저장."""
         try:
-            return json.loads(self.settings.value("repo_groups", "{}") or "{}")
+            groups = json.loads(self.settings.value("repo_groups", "{}") or "{}")
         except ValueError:
             return {}
+        # 같은 저장소가 경로 표기만 달라(심볼릭 링크 등) 그룹 안에 여러 번 들어 있으면 처음 것만 남긴다.
+        # (남겨 두면 "그룹에서 빼기" 가 글자가 같은 하나만 지워 나머지가 그대로 보인다.)
+        seen, changed = set(), False
+        for name, paths in groups.items():
+            uniq = []
+            for q in paths:
+                k = self._pkey(q)
+                if k in seen:
+                    changed = True
+                else:
+                    seen.add(k)
+                    uniq.append(q)
+            groups[name] = uniq
+        if changed:
+            self._set("repo_groups", json.dumps(groups, ensure_ascii=False))
+        return groups
 
     def _save_repo_groups(self, groups: dict):
         self._set("repo_groups", json.dumps(groups, ensure_ascii=False))
@@ -858,16 +875,16 @@ class MainWindow(QMainWindow):
                            lambda: self._save_repo_groups({k: v for k, v in groups.items() if k != group_name}))
         elif path:
             def move_to(target):
-                new = {k: [p for p in v if os.path.normcase(p) != os.path.normcase(path)]
+                new = {k: [p for p in v if self._pkey(p) != self._pkey(path)]
                        for k, v in groups.items()}
                 if target is not None:
                     new[target].append(path)
                     recents = self._recent_repos()   # 그룹에서 빠져도 다시 보이도록 최근 목록 유지
-                    if not any(os.path.normcase(r) == os.path.normcase(path) for r in recents):
+                    if not any(self._pkey(r) == self._pkey(path) for r in recents):
                         self._set("recent_repos", [path] + recents)
                 else:
                     self._set("recent_repos", [path] + [
-                        r for r in self._recent_repos() if os.path.normcase(r) != os.path.normcase(path)])
+                        r for r in self._recent_repos() if self._pkey(r) != self._pkey(path)])
                 self._save_repo_groups(new)
             sub = menu.addMenu("그룹으로 이동")
             for g in groups:
@@ -881,7 +898,7 @@ class MainWindow(QMainWindow):
                 self._set("recent_repos", [r for r in self._recent_repos() if self._pkey(r) != self._pkey(path)])
                 if self._pkey(str(self.settings.value("last_repo", "") or "")) == self._pkey(path):
                     self._set("last_repo", "")   # 안 지우면 다음 실행 때 마지막 저장소로 다시 열려 목록에 되살아난다
-                self._save_repo_groups({k: [p for p in v if os.path.normcase(p) != os.path.normcase(path)]
+                self._save_repo_groups({k: [p for p in v if self._pkey(p) != self._pkey(path)]
                                         for k, v in groups.items()})
             menu.addAction("목록에서 제거(폴더는 그대로)", forget)
         menu.exec(self.repo_list.viewport().mapToGlobal(pos))
@@ -943,7 +960,7 @@ class MainWindow(QMainWindow):
 
     def _repo_list_clicked(self, item: QListWidgetItem):
         path = item.data(Qt.UserRole)
-        if path and (not self.client or os.path.normcase(path) != os.path.normcase(self.client.workdir)):
+        if path and (not self.client or self._pkey(path) != self._pkey(self.client.workdir)):
             # 클릭한 자리 그대로 둔다: 열기·새로고침 중 어떤 이유로 목록 스크롤이 바뀌어도 되돌린다.
             sb = self.repo_list.verticalScrollBar()
             pos = sb.value()
