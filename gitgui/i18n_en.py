@@ -426,4 +426,5 @@ EN = {
 EN.update({
     "작업 트리": "Working tree",
     "{} (원격)": "{} (remote)",
+    "목록 상태 다시 읽기": "Reload list status",
 })

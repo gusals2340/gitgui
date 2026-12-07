@@ -1496,8 +1496,9 @@ class GraphDelegate(QStyledItemDelegate):
             painter.setPen(QPen(color(col), 2))
             link(lane_x(col), r.top(), nx, midy)
         # 노드 위 절반(자식 방향으로 이어지는 세로선)
-        painter.setPen(QPen(color(commit.lane), 2))
-        painter.drawLine(QPointF(nx, r.top()), QPointF(nx, midy))
+        if getattr(commit, "has_child", True):   # 자식이 없는 끝 커밋은 위로 선이 이어지면 안 된다
+            painter.setPen(QPen(color(commit.lane), 2))
+            painter.drawLine(QPointF(nx, r.top()), QPointF(nx, midy))
         # 아래쪽(부모)으로 나가는 선
         for col in commit.parent_lanes:
             painter.setPen(QPen(color(col), 2))

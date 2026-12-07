@@ -42,7 +42,7 @@ class MainWindow(QMainWindow):
         self.resize(1180, 760)
         self.settings = QSettings("gitgui", "GitGui")
         self.client: GitClient | None = None
-        self._repo_status_cache: dict = {}   # normcase(경로) -> (색, 설명, 브랜치). 저장소 목록 상태 점용
+        self._repo_status_cache: dict = self._load_status_cache()   # normcase(경로) -> (색, 설명, 브랜치). 저장소 목록 상태 점용(파일에도 저장)
         self._ref_filter: dict = {}   # ref.full -> 로그 그래프에 포함할지(체크박스 상태)
         self._current_commit: str | None = None   # 우측 파일 패널이 보여주는 커밋 해시
         self._current_op: str = ""   # 진행 중인 merge/rebase/cherry-pick ("" 면 없음)
@@ -59,7 +59,8 @@ class MainWindow(QMainWindow):
         else:   # 아무것도 지정되지 않으면 현재 폴더가 저장소일 때만 열되, 목록에는 올리지 않는다
             self.open_repo(os.getcwd(), silent=True, remember=False)
         if self.repo_list.count() == 0:   # 저장소를 열지 못했거나 목록에 올리지 않았어도 목록은 보여 준다
-            self._populate_repo_list(self._recent_repos(), current=self.client.workdir if self.client else "")
+            self._populate_repo_list(self._recent_repos(), current=self.client.workdir if self.client else "",
+                                     use_cache=True)
 
     # ------------------------------------------------------------- language
     def _change_language(self, code: str):
@@ -75,7 +76,14 @@ class MainWindow(QMainWindow):
             self._restart()
 
     def _restart(self):
-        """같은 인자로 프로그램을 다시 띄우고 지금 창을 닫는다."""
+        """같은 인자로 프로그램을 다시 띄우고 지금 창을 닫는다.
+
+        우분투 실행 스크립트(chroot)가 GITGUI_RESTART_EXIT 를 켜 두면 직접 띄우지 않고 종료 코드 75 로 끝낸다.
+        스크립트가 그 코드를 보고 앱을 다시 띄운다. 직접 띄우면 스크립트가 옛 프로세스 종료를 앱 종료로
+        보고 chroot 마운트를 풀어, 새 프로세스가 저장소 폴더를 못 찾았다."""
+        if os.environ.get("GITGUI_RESTART_EXIT"):
+            QApplication.exit(75)
+            return
         import subprocess
         subprocess.Popen([sys.executable] + sys.argv)
         QApplication.quit()
@@ -741,7 +749,7 @@ class MainWindow(QMainWindow):
             recents.insert(0, path)
         recents = recents[:self.MAX_RECENT]
         self._set("recent_repos", recents)
-        self._populate_repo_list(recents, current=path)
+        self._populate_repo_list(recents, current=path, use_cache=True)   # 새로 넣은 것만 읽는다
 
     def _mark_current_repo(self, path: str):
         """목록을 다시 그리지 않고 현재 저장소 항목만 굵게 + 선택으로 바꾼다(스크롤 위치 유지)."""
@@ -815,6 +823,25 @@ class MainWindow(QMainWindow):
         self._populate_repo_list(self._recent_repos(), current=self.client.workdir if self.client else "",
                                  use_cache=True)
 
+    def _load_status_cache(self) -> dict:
+        """지난 실행에서 읽어 둔 저장소 상태. 시작할 때 모든 저장소를 다시 읽지 않게 한다.
+        설명 글은 저장한 언어와 지금 언어가 다르면 비운다(점 색·브랜치는 그대로 쓴다)."""
+        try:
+            data = json.loads(str(self.settings.value("repo_status_cache", "") or "{}"))
+            same = data.get("lang") == i18n.language()
+            return {k: (v[0], v[1] if same else "", v[2]) for k, v in data.get("items", {}).items()}
+        except (ValueError, TypeError, IndexError, AttributeError):
+            return {}
+
+    def _save_status_cache(self):
+        self._set("repo_status_cache", json.dumps(
+            {"lang": i18n.language(), "items": self._repo_status_cache}, ensure_ascii=False))
+
+    def _reload_repo_statuses(self):
+        """저장소 목록 전체의 상태를 다시 읽는다(우클릭 메뉴). 진행 팝업이 뜬다."""
+        self._populate_repo_list(self._recent_repos(), current=self.client.workdir if self.client else "",
+                                 use_cache=False)
+
     def _repo_status_map(self, paths, use_cache: bool) -> dict:
         """{경로: (색, 설명, 브랜치)}. 읽어야 할 저장소는 4개씩 동시에 백그라운드로 읽고
         "3/12  저장소이름" 형태의 진행 팝업을 띄운다(use_cache 면 이미 읽은 것은 건너뜀)."""
@@ -834,6 +861,7 @@ class MainWindow(QMainWindow):
             ok, res = run_blocking(self, work, tr("저장소 상태 읽는 중"), use_step=True)
             if ok:
                 cache.update(res)
+                self._save_status_cache()
         unknown = ("text_muted", tr("상태를 읽지 못함"), "")
         return {p: cache.get(os.path.normcase(p), unknown) for p in paths}
 
@@ -946,6 +974,8 @@ class MainWindow(QMainWindow):
             menu.addAction(tr("저장소 제거(목록에서만, 폴더는 그대로)"), forget)
         else:
             menu.addAction(tr("그룹 생성…"), self._add_repo_group)
+        menu.addSeparator()
+        menu.addAction(tr("목록 상태 다시 읽기"), self._reload_repo_statuses)
         menu.exec(self.repo_list.viewport().mapToGlobal(pos))
 
     @staticmethod
@@ -972,6 +1002,7 @@ class MainWindow(QMainWindow):
         color_key, tip, branch = status
         cur = self._pkey(self.client.workdir)
         self._repo_status_cache[os.path.normcase(self.client.workdir)] = status
+        self._save_status_cache()
         for i in range(self.repo_list.count()):
             it = self.repo_list.item(i)
             path = it.data(Qt.UserRole)
@@ -1114,7 +1145,11 @@ class MainWindow(QMainWindow):
         self.log_view.setColumnWidth(0, max(self.log_view.columnWidth(0), graph_min))
         self._populate_tree(refs, stashes)
         if commits:
-            self.log_view.selectRow(0)
+            # 현재 위치(HEAD, 변경이 있으면 맨 위 '작업 트리' 행)를 골라 첫 줄에 오게 한다.
+            # 브랜치가 많아 HEAD 가 한참 아래에 있어도 찾아 내려가지 않게.
+            row = next((i for i, c in enumerate(commits) if c.current), 0)
+            self.log_view.selectRow(row)
+            self.log_view.scrollTo(self.log_model.index(row, 0), QAbstractItemView.PositionAtTop)
             self._log_selection()
         elif refs and any(not v for v in self._ref_filter.values()):
             self.statusBar().showMessage(

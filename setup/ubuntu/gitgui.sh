@@ -189,7 +189,7 @@ run_app() {
         DISPLAY="$DISPLAY" XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" \
         SSH_AUTH_SOCK="$SSH_AUTH_SOCK" \
         LANG=ko_KR.UTF-8 LC_ALL=ko_KR.UTF-8 \
-        QT_QPA_PLATFORM=xcb QT_XCB_GL_INTEGRATION=none \
+        QT_QPA_PLATFORM=xcb QT_XCB_GL_INTEGRATION=none GITGUI_RESTART_EXIT=1 \
         PATH=/usr/local/bin:/usr/bin:/bin \
         python3 "$HERE/run.py" "${ARGS[@]}" \
         2> >(grep --line-buffered -v 'OpenType support missing' >&2)   # 글꼴 경고(동작에 영향 없음)만 거른다
@@ -199,7 +199,12 @@ do_run() {   # 마운트 → 실행 → (앱이 끝나면) 마운트 해제
     need_installed || return 1
     mount_all || return 1
     local rc=0
-    run_app || rc=$?
+    # 종료 코드 75 = 앱이 "언어 변경 후 다시 시작"을 요청함. 마운트를 유지한 채 다시 띄운다.
+    while :; do
+        rc=0
+        run_app || rc=$?
+        [ "$rc" -eq 75 ] || break
+    done
     [ "$rc" -eq 0 ] || warn "프로그램이 오류 코드 $rc 로 끝났습니다."
     umount_all
 }

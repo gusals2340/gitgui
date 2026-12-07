@@ -36,6 +36,7 @@ def build_graph(commits: list) -> int:
         my = [i for i, v in enumerate(lanes) if v == c.hash]
         node = my[0] if my else alloc()
         c.lane = node
+        c.has_child = bool(my)   # 위에서 이어지는 자식이 없으면(맨 위 끝 커밋) 위쪽 선을 그리지 않는다
         c.child_lanes = [x for x in my if x != node]
 
         # 2) 노드와 무관하게 위→아래로 지나가는 레인
