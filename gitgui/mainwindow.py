@@ -1117,6 +1117,16 @@ class MainWindow(QMainWindow):
             self.commit_msg.setPlainText(self.client.last_commit_message())
 
     def _populate_tree(self, refs, stashes):
+        # 체크박스를 눌러 다시 그려도 스크롤·접힘 상태·선택이 그대로여야 한다(맨 위로 튀지 않게).
+        # 같은 저장소일 때만 복원한다(다른 저장소로 바뀌면 처음부터).
+        repo_id = self.client.workdir if self.client else None
+        same_repo = getattr(self, "_tree_repo", None) == repo_id
+        scroll = self.tree.verticalScrollBar().value() if same_repo else 0
+        collapsed = {self.tree.topLevelItem(i).text(0) for i in range(self.tree.topLevelItemCount())
+                     if not self.tree.topLevelItem(i).isExpanded()} if same_repo else set()
+        cur = self.tree.currentItem()
+        cur_key = (cur.parent().text(0), cur.text(0)) if cur is not None and cur.parent() is not None and same_repo else None
+        self._tree_repo = repo_id
         self.tree.blockSignals(True)
         try:
             self.tree.clear()
@@ -1166,9 +1176,17 @@ class MainWindow(QMainWindow):
                     it.setToolTip(0, path)
                     it.setData(0, Qt.UserRole, ("worktree", path))
             for it in list(roots.values()) + [stash_root] + extra:
-                it.setExpanded(True)
+                it.setExpanded(it.text(0) not in collapsed)
+            if cur_key:
+                for i in range(self.tree.topLevelItemCount()):
+                    top = self.tree.topLevelItem(i)
+                    for j in range(top.childCount()):
+                        if (top.text(0), top.child(j).text(0)) == cur_key:
+                            self.tree.setCurrentItem(top.child(j))
         finally:
             self.tree.blockSignals(False)
+        self.tree.verticalScrollBar().setValue(scroll)
+        QTimer.singleShot(0, lambda: self.tree.verticalScrollBar().setValue(scroll))   # 레이아웃이 끝난 뒤 한 번 더
 
     def _update_root_checkstate(self, root_item: QTreeWidgetItem):
         n = root_item.childCount()
