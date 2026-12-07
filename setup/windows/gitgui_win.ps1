@@ -231,18 +231,37 @@ function Show-Info {
     $g = Get-Command git.exe -ErrorAction SilentlyContinue
     Say ("git: " + $(if ($g) { & git --version } else { "없음 — GitGui 는 git 이 PATH 에 있어야 합니다." }))
 }
+# 만들기와 짝: 목록에서 골라 지운다. 다른 용도의 환경도 보이므로 이름을 그대로 입력해야 지운다.
 function Remove-Env {
-    $c = Need-Env; if (-not $c) { return }
-    Stop-App
-    if ((Read-Host "'$($c.python)' 환경을 삭제합니다. 되돌릴 수 없습니다. 삭제할까요? (y/N)") -ne "y") { return }
-    $dir = Split-Path -Parent $c.python
-    if ($c.kind -eq "venv") { Remove-Item $VenvDir -Recurse -Force }
-    elseif (Test-CondaBase $dir) { Say "base 는 삭제할 수 없어 설정만 지웁니다." Yellow }
+    $c = Load-Cfg
+    $roots = @(Find-CondaRoots)
+    $dirs = @()
+    if ($roots) { $dirs = @(Find-CondaEnvs $roots | Where-Object { -not (Test-CondaBase $_) }) }
+    if (Test-Path $VenvDir) { $dirs += $VenvDir }
+    if (-not $dirs) { Say "삭제할 환경이 없습니다(base 는 삭제할 수 없습니다)." Yellow; return }
+    Say "`n[삭제] 지울 환경을 고르세요." Cyan
+    $i = 0
+    foreach ($d in $dirs) {
+        $i++
+        $used = if ($c -and $c.python.StartsWith("$d\", [StringComparison]::OrdinalIgnoreCase)) { "  [GitGui 사용 중]" } else { "" }
+        Say (" {0}  {1}  {2}{3}" -f $i, (Split-Path -Leaf $d), $d, $used)
+    }
+    Say " 0  취소"
+    $n = (Read-Host "번호") -as [int]
+    if ($n -lt 1 -or $n -gt $dirs.Count) { Say "취소했습니다." Yellow; return }
+    $dir = $dirs[$n - 1]; $name = Split-Path -Leaf $dir
+    Say "'$dir' 를 설치된 패키지까지 모두 지웁니다. 되돌릴 수 없습니다." Red
+    if ((Read-Host "지우려면 환경 이름 '$name' 을 그대로 입력") -cne $name) { Say "취소했습니다." Yellow; return }
+    $inUse = $c -and $c.python.StartsWith("$dir\", [StringComparison]::OrdinalIgnoreCase)
+    if ($inUse) { Stop-App }
+    if ($dir -eq $VenvDir) { Remove-Item $VenvDir -Recurse -Force }
     else {
-        & (Join-Path $c.conda "Scripts\conda.exe") env remove -p $dir -y
+        $own = @($roots | Where-Object { $dir.StartsWith("$_\", [StringComparison]::OrdinalIgnoreCase) })
+        $root = if ($own) { $own[0] } else { $roots[0] }
+        & "$root\Scripts\conda.exe" env remove -p $dir -y | Out-Host
         if ($LASTEXITCODE) { Say "삭제에 실패했습니다. 위 오류를 확인하세요." Red; return }
     }
-    Remove-Item $Cfg -ErrorAction SilentlyContinue
+    if ($inUse) { Remove-Item $Cfg -ErrorAction SilentlyContinue }
     Say "삭제했습니다." Green
 }
 
@@ -284,7 +303,7 @@ while ($true) {
     Say " 4  실행 중인 앱 종료"
     Say " 5  패키지 갱신 (pip install -r requirements.txt)"
     Say " 6  환경 정보"
-    Say " 7  환경 삭제"
+    Say " 7  환경 삭제 (목록에서 고르기)"
     Say " 0  나가기 (실행 중인 앱은 그대로 둠)"
     $m = Read-Host "`n번호"
     $pause = $true

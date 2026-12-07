@@ -211,16 +211,38 @@ show_info() {
     if command -v git >/dev/null 2>&1; then say "git: $(git --version)"
     else warn "git: 없음 — 'xcode-select --install' 또는 'brew install git' 을 하세요."; fi
 }
+# 만들기와 짝: 목록에서 골라 지운다. 다른 용도의 환경도 보이므로 이름을 그대로 입력해야 지운다.
 remove_env() {
-    need_env || return
-    stop_app
-    read -r -p "'$PYTHON' 환경을 삭제합니다. 되돌릴 수 없습니다. 삭제할까요? (y/N) " a
-    [ "$a" = "y" ] || return
-    local dir; dir="$(dirname "$(dirname "$PYTHON")")"
-    if [ "$KIND" = "venv" ]; then rm -rf "$VENV"
-    elif [ -x "$dir/bin/conda" ]; then warn "base 는 삭제할 수 없어 설정만 지웁니다."
-    else "$CONDA/bin/conda" env remove -p "$dir" -y || { err "삭제에 실패했습니다."; return; }; fi
-    rm -f "$CFG"; ok "삭제했습니다."
+    load_cfg
+    local roots dirs="" d i=0 n name used root inuse=0 a
+    roots="$(find_conda_roots)"
+    [ -n "$roots" ] && dirs="$(find_conda_envs "$roots" | while IFS= read -r d; do [ -x "$d/bin/conda" ] || echo "$d"; done)"
+    [ -d "$VENV" ] && dirs="${dirs:+$dirs
+}$VENV"
+    [ -n "$dirs" ] || { warn "삭제할 환경이 없습니다(base 는 삭제할 수 없습니다)."; return; }
+    say; say "[삭제] 지울 환경을 고르세요."
+    while IFS= read -r d; do
+        i=$((i+1)); used=""
+        case "$PYTHON" in "$d"/*) used="  [GitGui 사용 중]" ;; esac
+        say " $i  $(basename "$d")  $d$used"
+    done <<< "$dirs"
+    say " 0  취소"
+    read -r -p "번호: " n
+    d=""; case "$n" in ''|0|*[!0-9]*) ;; *) d="$(sed -n "${n}p" <<< "$dirs")" ;; esac
+    [ -n "$d" ] || { warn "취소했습니다."; return; }
+    name="$(basename "$d")"
+    err "'$d' 를 설치된 패키지까지 모두 지웁니다. 되돌릴 수 없습니다."
+    read -r -p "지우려면 환경 이름 '$name' 을 그대로 입력: " a
+    [ "$a" = "$name" ] || { warn "취소했습니다."; return; }
+    case "$PYTHON" in "$d"/*) inuse=1; stop_app ;; esac
+    if [ "$d" = "$VENV" ]; then rm -rf "$VENV"
+    else
+        root="$(sed -n 1p <<< "$roots")"
+        while IFS= read -r a; do case "$d" in "$a"/*) root="$a" ;; esac; done <<< "$roots"
+        "$root/bin/conda" env remove -p "$d" -y || { err "삭제에 실패했습니다."; return; }
+    fi
+    [ "$inuse" = "1" ] && rm -f "$CFG"
+    ok "삭제했습니다."
 }
 
 # ---------- 2. 바탕화면 앱(아이콘) ----------
@@ -271,7 +293,7 @@ while true; do
     say " 4  실행 중인 앱 종료"
     say " 5  패키지 갱신 (pip install -r requirements.txt)"
     say " 6  환경 정보"
-    say " 7  환경 삭제"
+    say " 7  환경 삭제 (목록에서 고르기)"
     say " 0  나가기 (실행 중인 앱은 그대로 둠)"
     read -r -p $'\n번호: ' m || exit 0
     nopause=0
