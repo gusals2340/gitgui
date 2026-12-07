@@ -176,6 +176,22 @@ function Remove-Env {
     Say "삭제했습니다." Green
 }
 
+# ---------- 9. 바탕화면 바로가기 ----------
+function New-Shortcut {
+    $bat = Join-Path $Here "gitgui.bat"
+    $icon = Join-Path $Root "gitgui\assets\icon.ico"
+    $desk = [Environment]::GetFolderPath("Desktop")
+    $lnk = Join-Path $desk "GitGui.lnk"
+    $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+    $s.TargetPath = $bat
+    $s.WorkingDirectory = $Root
+    $s.IconLocation = "$icon,0"
+    $s.Description = "GitGui - 설치/실행/종료 메뉴"
+    $s.Save()
+    Say "만들었습니다: $lnk" Green
+    Say "더블클릭하면 메뉴가 열립니다. 폴더를 옮기면 이 메뉴에서 9번을 다시 하세요."
+}
+
 # ---------- 메뉴 ----------
 if ($env:GITGUI_WIN_NOMENU) { return }   # 시험용: 함수만 불러오고 메뉴는 열지 않는다
 while ($true) {
@@ -193,6 +209,7 @@ while ($true) {
     Say " 6  pip 명령 직접 입력"
     Say " 7  환경 정보"
     Say " 8  환경 삭제"
+    Say " 9  바탕화면에 바로가기(아이콘) 만들기"
     Say " 0  나가기 (실행 중인 앱은 그대로 둠)"
     $m = Read-Host "`n번호"
     try {
@@ -205,8 +222,9 @@ while ($true) {
             "6" { Pip-Free }
             "7" { Show-Info }
             "8" { Remove-Env }
+            "9" { New-Shortcut }
             "0" { return }
-            default { Say "0~8 중에서 고르세요." Yellow }
+            default { Say "0~9 중에서 고르세요." Yellow }
         }
     } catch { Say "오류: $($_.Exception.Message)" Red }
     if ($m -ne "3") { Pause-Key }
