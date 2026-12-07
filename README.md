@@ -52,7 +52,9 @@ chroot 로 만들어 그 안에서 돌린다. 가상머신이 아니라서 메�
    `sudo bash setup/ubuntu/install_chroot.sh`
    (프록시가 필요하면 `sudo http_proxy=주소 https_proxy=주소 bash setup/ubuntu/install_chroot.sh`)
 2. 실행: `./setup/ubuntu/gitgui.sh [저장소_경로]` (`bash` 를 붙이지 않아도 된다) — **sudo 를 붙이지 않는다.** root 로 실행하면 스크립트가 거부한다.
-   - 실행이 안 되면(`Permission denied`) 한 번만 `chmod +x setup/ubuntu/*.sh`. 윈도우에서 복사해 와 `bad interpreter` 가 나오면 `sed -i 's/$//' setup/ubuntu/*.sh`.
+   - 바탕화면/메뉴 아이콘(귀여운 아이콘)을 만들려면 한 번만 `bash setup/ubuntu/install_launcher.sh`. 실행 권한 복구·CRLF 제거도 같이 한다.
+   - 실행이 안 되면(`Permission denied`) 한 번만 `chmod +x setup/ubuntu/*.sh`. 윈도우에서 복사해 와 `bad interpreter` 가 나오면 `sed -i 's/
+$//' setup/ubuntu/*.sh`.
    번호 메뉴가 나온다: `1` 마운트 + 프로그램 실행(프로그램을 끝내면 마운트도 자동 해제) ·
    `2` 마운트만 · `3` 마운트 해제만 · `0` 나가기.
    다른 앱 창이 아직 떠 있으면 마운트는 해제하지 않고 남긴다.

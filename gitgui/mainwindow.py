@@ -51,14 +51,19 @@ class MainWindow(QMainWindow):
         self._restore_geometry()
         self._restore_layout()
 
-        target = start_path or self.settings.value("last_repo", "") or os.getcwd()
-        self.open_repo(target, silent=True)
+        target = start_path or self.settings.value("last_repo", "")
+        if target:
+            self.open_repo(target, silent=True)
+        else:   # 아무것도 지정되지 않으면 현재 폴더가 저장소일 때만 열되, 목록에는 올리지 않는다
+            self.open_repo(os.getcwd(), silent=True, remember=False)
+        if self.repo_list.count() == 0:   # 저장소를 열지 못했거나 목록에 올리지 않았어도 목록은 보여 준다
+            self._populate_repo_list(self._recent_repos(), current=self.client.workdir if self.client else "")
 
     # ---------------------------------------------------------------- theme
     def _apply_theme(self, name: str):
         theme.apply(name)   # 색·글꼴·스타일시트는 theme.py 한 곳에서만 정한다
         self._theme = theme.name()
-        self.settings.setValue("theme", self._theme)
+        self._set("theme", self._theme)
         # 이미 그려진 목록(저장소 점·그래프 등)이 새 색으로 다시 그려지게 한다.
         if hasattr(self, "log_view"):
             for w in (self.log_view, self.repo_list, self.tree):
@@ -507,7 +512,7 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         url, dest = dlg.url_edit.text().strip(), dlg.dest()
-        self.settings.setValue("clone_dir", dlg.dir_edit.text().strip())
+        self._set("clone_dir", dlg.dir_edit.text().strip())
         if os.path.exists(dest) and os.listdir(dest):
             QMessageBox.warning(self, "클론", f"이미 비어 있지 않은 폴더입니다:\n{dest}")
             return
@@ -536,7 +541,7 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         recents = dlg.checked_items() + self._recent_repos()
-        self.settings.setValue("recent_repos", recents[:max(self.MAX_RECENT, len(dlg.checked_items()))])
+        self._set("recent_repos", recents[:max(self.MAX_RECENT, len(dlg.checked_items()))])
         # 새로 등록한 저장소만 상태를 읽는다 — "3/12  저장소이름" 진행 팝업이 뜬다.
         self._populate_repo_list(self._recent_repos(), current=self.client.workdir if self.client else "",
                                  use_cache=True)
@@ -552,7 +557,7 @@ class MainWindow(QMainWindow):
         self.diff_panel.show_text("")
         self.setWindowTitle("GitGui")
         self.status_label.setText("저장소 없음")
-        self.settings.setValue("last_repo", "")
+        self._set("last_repo", "")
         self.repo_list.clearSelection()
 
     # ------------------------------------------------------------ worktree
@@ -652,7 +657,7 @@ class MainWindow(QMainWindow):
                 f.write(dlg.text())
             self.refresh()
 
-    def open_repo(self, path: str, silent=False, reorder: bool = True):
+    def open_repo(self, path: str, silent=False, reorder: bool = True, remember: bool = True):
         try:
             top = GitClient.find_repo(path)
         except FileNotFoundError:
@@ -668,9 +673,11 @@ class MainWindow(QMainWindow):
         # 적용되면서 그래프가 통째로 안 보이는 버그가 있었다. 저장소를 열 때마다 비운다.
         self._ref_filter = {}
         self._current_commit = None
-        self.settings.setValue("last_repo", top)
         self.setWindowTitle(f"GitGui — {top}")
-        self._remember_repo(top, reorder=reorder)
+        if remember:
+            self._set("last_repo", top)
+            # 목록에서 클릭한 경우 git 이 돌려준 경로(top)가 아니라 클릭한 항목의 경로로 비교·표시한다.
+            self._remember_repo(path if not reorder else top, reorder=reorder)
         self.refresh()
 
     def _remember_repo(self, path: str, reorder: bool = True):
@@ -681,29 +688,29 @@ class MainWindow(QMainWindow):
         자리 그대로 둔다 — 클릭할 때마다 제멋대로 맨 위로 튀어 오르면 안 된다.
         """
         recents = self._recent_repos()
-        norm = os.path.normcase(path)
-        in_group = any(os.path.normcase(p) == norm for ps in self._repo_groups().values() for p in ps)
-        already_listed = in_group or any(os.path.normcase(r) == norm for r in recents)
+        norm = self._pkey(path)
+        in_group = any(self._pkey(p) == norm for ps in self._repo_groups().values() for p in ps)
+        already_listed = in_group or any(self._pkey(r) == norm for r in recents)
         if not reorder and already_listed:
             # 목록에서 클릭한 경우: 순서·스크롤을 건드리지 않고 표시만 옮긴다(다시 그리지 않음).
             self._mark_current_repo(path)
             return
         if reorder or not already_listed:
-            recents = [r for r in recents if os.path.normcase(r) != os.path.normcase(path)]
+            recents = [r for r in recents if self._pkey(r) != norm]
             recents.insert(0, path)
         recents = recents[:self.MAX_RECENT]
-        self.settings.setValue("recent_repos", recents)
+        self._set("recent_repos", recents)
         self._populate_repo_list(recents, current=path)
 
     def _mark_current_repo(self, path: str):
         """목록을 다시 그리지 않고 현재 저장소 항목만 굵게 + 선택으로 바꾼다(스크롤 위치 유지)."""
-        cur = os.path.normcase(path)
+        cur = self._pkey(path)
         for i in range(self.repo_list.count()):
             it = self.repo_list.item(i)
             p = it.data(Qt.UserRole)
             if not p:
                 continue
-            is_cur = os.path.normcase(p) == cur
+            is_cur = self._pkey(p) == cur
             f = it.font()
             f.setBold(is_cur)
             it.setFont(f)
@@ -711,6 +718,19 @@ class MainWindow(QMainWindow):
                 it.setSelected(True)
 
     MAX_RECENT = 30   # 그룹에 넣지 않은 최근 저장소 최대 개수
+
+    def _set(self, key: str, value):
+        """설정을 저장하고 바로 디스크에 쓴다(앱을 강제 종료해도 목록 삭제·추가가 되살아나지 않게)."""
+        self.settings.setValue(key, value)
+        self.settings.sync()
+
+    @staticmethod
+    def _pkey(path: str) -> str:
+        """저장소 경로 비교용 키 — 심볼릭 링크·구분자·대소문자(윈도우) 차이를 같게 본다."""
+        try:
+            return os.path.normcase(os.path.realpath(path))
+        except OSError:
+            return os.path.normcase(path)
 
     def _recent_repos(self) -> list:
         recents = self.settings.value("recent_repos", []) or []
@@ -724,7 +744,7 @@ class MainWindow(QMainWindow):
             return {}
 
     def _save_repo_groups(self, groups: dict):
-        self.settings.setValue("repo_groups", json.dumps(groups, ensure_ascii=False))
+        self._set("repo_groups", json.dumps(groups, ensure_ascii=False))
         self._populate_repo_list(self._recent_repos(), current=self.client.workdir if self.client else "",
                                  use_cache=True)
 
@@ -766,7 +786,7 @@ class MainWindow(QMainWindow):
             it.setData(Qt.UserRole, path)
             it.setIcon(self._dot_icon(theme.c(color_key)))
             it.setToolTip(f"{path}\n{tip}")
-            if current and os.path.normcase(path) == os.path.normcase(current):
+            if current and self._pkey(path) == self._pkey(current):
                 f = it.font()
                 f.setBold(True)
                 it.setFont(f)
@@ -827,9 +847,9 @@ class MainWindow(QMainWindow):
                     new[target].append(path)
                     recents = self._recent_repos()   # 그룹에서 빠져도 다시 보이도록 최근 목록 유지
                     if not any(os.path.normcase(r) == os.path.normcase(path) for r in recents):
-                        self.settings.setValue("recent_repos", [path] + recents)
+                        self._set("recent_repos", [path] + recents)
                 else:
-                    self.settings.setValue("recent_repos", [path] + [
+                    self._set("recent_repos", [path] + [
                         r for r in self._recent_repos() if os.path.normcase(r) != os.path.normcase(path)])
                 self._save_repo_groups(new)
             sub = menu.addMenu("그룹으로 이동")
@@ -841,8 +861,9 @@ class MainWindow(QMainWindow):
             menu.addSeparator()
 
             def forget():
-                self.settings.setValue("recent_repos", [
-                    r for r in self._recent_repos() if os.path.normcase(r) != os.path.normcase(path)])
+                self._set("recent_repos", [r for r in self._recent_repos() if self._pkey(r) != self._pkey(path)])
+                if self._pkey(str(self.settings.value("last_repo", "") or "")) == self._pkey(path):
+                    self._set("last_repo", "")   # 안 지우면 다음 실행 때 마지막 저장소로 다시 열려 목록에 되살아난다
                 self._save_repo_groups({k: [p for p in v if os.path.normcase(p) != os.path.normcase(path)]
                                         for k, v in groups.items()})
             menu.addAction("목록에서 제거(폴더는 그대로)", forget)
@@ -870,12 +891,12 @@ class MainWindow(QMainWindow):
         """새로고침(체크아웃 등) 뒤 목록의 현재 저장소 항목의 브랜치명·상태 점을 갱신."""
         status = self._status_dot_of(st)
         color_key, tip, branch = status
-        cur = os.path.normcase(self.client.workdir)
-        self._repo_status_cache[cur] = status
+        cur = self._pkey(self.client.workdir)
+        self._repo_status_cache[os.path.normcase(self.client.workdir)] = status
         for i in range(self.repo_list.count()):
             it = self.repo_list.item(i)
             path = it.data(Qt.UserRole)
-            if path and os.path.normcase(path) == cur:
+            if path and self._pkey(path) == cur:
                 indent = it.text()[:len(it.text()) - len(it.text().lstrip())]
                 it.setText(indent + self._repo_label(path, branch))
                 it.setIcon(self._dot_icon(theme.c(color_key)))
@@ -1762,7 +1783,7 @@ class MainWindow(QMainWindow):
 
     def _toggle_untracked(self, on):
         GitClient.show_untracked = on
-        self.settings.setValue("show_untracked", on)
+        self._set("show_untracked", on)
         self.refresh()
 
     # --------------------------------------------------------- log actions
@@ -2110,9 +2131,9 @@ class MainWindow(QMainWindow):
 
     def _save_layout(self):
         for key, widget in self._layout_widgets().items():
-            self.settings.setValue(f"layout/{key}", widget.saveState())
+            self._set(f"layout/{key}", widget.saveState())
 
     def closeEvent(self, e):
-        self.settings.setValue("geometry", self.saveGeometry())
+        self._set("geometry", self.saveGeometry())
         self._save_layout()
         super().closeEvent(e)
