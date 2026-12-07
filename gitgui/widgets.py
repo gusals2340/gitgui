@@ -1568,11 +1568,15 @@ class GraphDelegate(QStyledItemDelegate):
                 hidden = body[i:]
                 self._hidden_refs[index.row()] = [lb for lb, _k in hidden]
                 # 개수는 체크아웃 창에 나오는 브랜치만 센다(태그는 따로 "태그 +N개", 이름은 툴팁에 모두).
+                # 같은 이름 로컬이 이 행에 있는 원격(origin/x)은 체크아웃해도 그 로컬이라 같은 것으로 보고 세지 않는다.
+                local_names = {n for n, k in _parse_refs(commit.refs) if k in ("head", "local")}
                 n_tag = sum(1 for _lb, k in hidden if k == "tag")
-                n_br = len(hidden) - n_tag
+                n_br = sum(1 for lb, k in hidden if k in ("head", "local") or
+                           (k == "remote" and lb.split("/", 1)[-1] not in local_names))
                 text = (f"+{n_br}개 더" if n_br else "") + (" " if n_br and n_tag else "") + \
                        (f"태그 +{n_tag}개" if n_tag else "")
-                x = badge(x, text, "more")
+                if text:
+                    x = badge(x, text, "more")
                 break
             x = badge(x, label, kind)
         for label, kind in tail:

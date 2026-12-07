@@ -1564,15 +1564,17 @@ class MainWindow(QMainWindow):
         if not self.client:
             return
         refs = _parse_refs(c.refs)
+        here = {name for name, kind in refs if kind in ("head", "local")}
         branches = []
         for name, kind in refs:
             if kind == "head" and name != "HEAD":
                 branches.append((name, "local", True))
             elif kind == "local":
                 branches.append((name, "local", False))
-            elif kind == "remote" and not name.endswith("/HEAD"):
-                # 그래프 배지("+N개 더")에 센 브랜치와 목록 개수가 어긋나지 않게 원격도 모두 보인다.
-                # 같은 이름 로컬이 있으면 _checkout_branch 가 그 로컬로 이동시킨다.
+            elif kind == "remote" and not name.endswith("/HEAD") \
+                    and name.split("/", 1)[-1] not in here:
+                # 같은 이름 로컬 브랜치가 이 행에 있으면 체크아웃 결과가 같으므로 원격은 생략
+                # (그래프 "+N개 더" 도 같은 기준으로 센다: widgets.GraphDelegate.paint)
                 branches.append((name, "remote", False))
         dlg = CheckoutDialog(self, c.short, c.subject, branches)
         if dlg.exec() != QDialog.DialogCode.Accepted:
