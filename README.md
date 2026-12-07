@@ -20,8 +20,9 @@ chroot 로 만들어 그 안에서 돌린다. 가상머신이 아니라서 메�
 (디스크 약 2GB, 앱 실행 메모리 약 400MB).
 
 1. 최초 1회 (root 권한, 인터넷 필요):
-   `sudo -E bash setup/install_chroot.sh`
-2. 실행: `bash setup/gitgui.sh [저장소_경로]`
+   `sudo bash setup/install_chroot.sh`
+   (프록시가 필요하면 `sudo http_proxy=주소 https_proxy=주소 bash setup/install_chroot.sh`)
+2. 실행: `bash setup/gitgui.sh [저장소_경로]` — **sudo 를 붙이지 않는다.** root 로 실행하면 스크립트가 거부한다.
 
 - 저장소와 이 프로그램은 `/home`, `/tmp`, `/media`, `/mnt` 아래에 있어야 한다. 다른 곳이면
   `GITGUI_BINDS="/work" bash setup/gitgui.sh` 처럼 폴더를 더 연결한다.
