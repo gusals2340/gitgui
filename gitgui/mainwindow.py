@@ -27,7 +27,7 @@ from . import i18n
 from .i18n import tr
 from . import theme
 from .gitclient import Cancelled, Commit, GitClient, GitError
-from .models import FileChangeModel, LogModel
+from .models import FileChangeModel, LogModel, mark_branch
 from .widgets import (CheckListDialog, CheckoutDialog, CloneDialog, ConflictResolveDialog,
                       DiffPanel, GitignoreDialog, GraphDelegate, InteractiveRebaseDialog,
                       ProgressDialog, RemoteManagerDialog, RepoListWidget, RepoSettingsDialog, TextDialog,
@@ -44,6 +44,7 @@ class MainWindow(QMainWindow):
         self.client: GitClient | None = None
         self._repo_status_cache: dict = self._load_status_cache()   # normcase(경로) -> (색, 설명, 브랜치). 저장소 목록 상태 점용(파일에도 저장)
         self._ref_filter: dict = {}   # ref.full -> 로그 그래프에 포함할지(체크박스 상태)
+        self._hl_ref, self._refs = "", []   # 강조 중인 브랜치(ref.full)와 마지막으로 읽은 ref 목록
         self._current_commit: str | None = None   # 우측 파일 패널이 보여주는 커밋 해시
         self._current_op: str = ""   # 진행 중인 merge/rebase/cherry-pick ("" 면 없음)
 
@@ -126,6 +127,9 @@ class MainWindow(QMainWindow):
         self.tree.setHeaderHidden(True)
         self.tree.setMinimumWidth(220)
         self.tree.itemDoubleClicked.connect(self._tree_double_clicked)
+        # 클릭(이미 고른 항목을 다시 눌러도 이동)과 키보드 이동 모두 같은 처리
+        self.tree.itemClicked.connect(lambda item, _col: self._tree_branch_selected(item))
+        self.tree.currentItemChanged.connect(lambda item, _prev: self._tree_branch_selected(item))
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
         self.tree.itemChanged.connect(self._tree_item_changed)
@@ -721,6 +725,7 @@ class MainWindow(QMainWindow):
         # 저장소를 바꿔도 같은 이름이 쓰일 수 있어 이전 저장소의 필터가 그대로
         # 적용되면서 그래프가 통째로 안 보이는 버그가 있었다. 그래서 저장소별로 저장해 둔 것을 읽는다.
         self._ref_filter = {full: False for full in self._hidden_refs().get(self._pkey(top), [])}
+        self._hl_ref, self._refs = "", []
         self._current_commit = None
         self.setWindowTitle(f"GitGui — {top}")
         if remember:
@@ -1146,6 +1151,8 @@ class MainWindow(QMainWindow):
         for c in commits:
             c.behind = st.behind   # 현재 브랜치 배지에 뒤처진 커밋 수(↓N)를 붙인다
         self.log_model.set_commits(commits)
+        self._refs = refs
+        self._apply_highlight()
         # 그래프 레인이 늘어나면 넓혀주되, 사용자가 줄여놓은 너비를 강제로 560 까지
         # 되돌리지는 않는다(지금 너비를 바닥값으로 삼아 필요할 때만 키운다).
         graph_min = self.log_model.graph_width * GraphDelegate.COL_W + 300
@@ -1311,6 +1318,21 @@ class MainWindow(QMainWindow):
             self._ref_filter[payload.full] = (item.checkState(0) == Qt.Checked)
             self._save_ref_filter()
             self._refresh_later()
+
+    def _tree_branch_selected(self, item):
+        """브랜치를 고르면 그 브랜치의 마지막 커밋으로 가고 줄기를 강조한다. 다른 항목을 고르면 해제."""
+        data = item.data(0, Qt.UserRole) if item is not None else None
+        ref = data[1] if data and data[0] == "ref" and data[1].kind in ("local", "remote") else None
+        self._hl_ref = ref.full if ref else ""
+        self._apply_highlight()
+        if ref:
+            self._goto_commit(ref.target, QAbstractItemView.PositionAtCenter)
+
+    def _apply_highlight(self):
+        tip = next((r.target for r in self._refs if r.full == self._hl_ref), "")
+        commits = [self.log_model.commit_at(i) for i in range(self.log_model.rowCount())]
+        self.log_delegate.highlight = mark_branch(commits, tip)
+        self.log_view.viewport().update()
 
     def _hidden_refs(self) -> dict:
         """{저장소 경로 키: [체크 해제한 ref, ...]}. 목록에 없는 ref(새 브랜치 포함)는 체크 상태다."""
@@ -2144,12 +2166,12 @@ class MainWindow(QMainWindow):
         return [c for c in (self.log_model.commit_at(r) for r in range(self.log_model.rowCount()))
                if c and commit_hash in c.parents]
 
-    def _goto_commit(self, commit_hash: str):
+    def _goto_commit(self, commit_hash: str, hint=QAbstractItemView.EnsureVisible):
         for row in range(self.log_model.rowCount()):
             c = self.log_model.commit_at(row)
             if c and c.hash == commit_hash:
                 self.log_view.selectRow(row)
-                self.log_view.scrollTo(self.log_model.index(row, 0))
+                self.log_view.scrollTo(self.log_model.index(row, 0), hint)
                 return
         self.statusBar().showMessage(
             tr("그래프에 없는 커밋입니다(브랜치 필터 또는 표시 개수 제한)"), 4000)

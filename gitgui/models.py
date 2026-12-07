@@ -79,6 +79,28 @@ def build_graph(commits: list) -> int:
     return max_idx + 1
 
 
+def mark_branch(commits: list, tip: str) -> bool:
+    """tip 에서 첫 번째 부모를 따라 내려가는 줄기를 각 Commit.hl 에 표시한다(build_graph 뒤에 부른다).
+
+    hl 에 담는 조각: "node", "up"(노드 위 세로선), ("in", col), ("out", col), ("pass", col).
+    반환값: tip 이 목록에 있는지.
+    """
+    want, col, found = tip, None, False
+    for c in commits:
+        c.hl = set()
+        if want and c.hash == want:
+            found = True
+            c.hl.add("node")
+            if col is not None:
+                c.hl.add("up" if col == c.lane else ("in", col))
+            want, col = (c.parents[0], c.parent_lanes[0]) if c.parents else ("", None)
+            if col is not None:
+                c.hl.add(("out", col))
+        elif col is not None:
+            c.hl.add(("pass", col))
+    return found
+
+
 # -------------------------------------------------------------- log model
 class LogModel(QAbstractTableModel):
     COLS = [tr("그래프 / 메시지"), tr("작성자"), tr("날짜"), tr("커밋")]

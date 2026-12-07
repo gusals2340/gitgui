@@ -1440,6 +1440,7 @@ class GraphDelegate(QStyledItemDelegate):
         super().__init__(parent)
         self.model = model
         self._hidden_refs: dict = {}   # 행 번호 -> 배지 칸이 모자라 접힌 ref 이름들(툴팁용)
+        self.highlight = False         # 고른 브랜치 강조 중(models.mark_branch 가 Commit.hl 을 채운 상태)
 
     def _graph_px(self):
         return self.model.graph_width * self.COL_W + 8
@@ -1452,7 +1453,13 @@ class GraphDelegate(QStyledItemDelegate):
 
         painter.save()
         is_current = getattr(commit, "current", False)
-        if option.state & QStyle.StateFlag.State_Selected:
+        hl = getattr(commit, "hl", set()) if self.highlight else set()
+        on_branch = "node" in hl
+        if on_branch:   # 고른 브랜치의 커밋 행은 선택 색 대신 강조 바탕
+            selected = option.state & QStyle.StateFlag.State_Selected
+            painter.fillRect(option.rect, theme.qc("hl_bg_strong" if selected else "hl_bg"))
+            text_color = option.palette.text().color()
+        elif option.state & QStyle.StateFlag.State_Selected:
             painter.fillRect(option.rect, option.palette.highlight())
             text_color = option.palette.highlightedText().color()
         else:
@@ -1472,7 +1479,19 @@ class GraphDelegate(QStyledItemDelegate):
             return cx0 + col * self.COL_W + self.COL_W / 2
 
         def color(col):
-            return QColor(LANE_COLORS[col % len(LANE_COLORS)])
+            c = QColor(LANE_COLORS[col % len(LANE_COLORS)])
+            if self.highlight:
+                c.setAlpha(60)   # 강조 중에는 다른 선을 흐리게
+            return c
+
+        strong = []   # 강조할 선: 다른 선에 가리지 않게 맨 나중에 그린다
+
+        def line(key, pen, x1, y1, x2, y2):
+            if key in hl:
+                strong.append((x1, y1, x2, y2))
+            else:
+                painter.setPen(pen)
+                link(x1, y1, x2, y2)
 
         # 커밋하지 않은 '작업 트리' 에서 HEAD 로 가는 선은 얇고 옅게(아직 반영되지 않았다는 뜻)
         faint_pen = QPen(theme.qc("text_muted"), 1)
@@ -1481,13 +1500,6 @@ class GraphDelegate(QStyledItemDelegate):
         faint_pen.setColor(fc)
         faint_lane = getattr(commit, "faint_lane", None)
 
-        # 통과 레인
-        for col in commit.passthru:
-            painter.setPen(faint_pen if col == faint_lane else QPen(color(col), 2))
-            x = lane_x(col)
-            painter.drawLine(x, r.top(), x, r.bottom())
-
-        nx = lane_x(commit.lane)
         def link(x1, y1, x2, y2):
             # 레인이 다르면 위/아래로 수직 접선을 가진 S자 곡선으로 잇는다
             # (갈라지고 합쳐지는 지점이 꺾인 직선보다 부드럽게 보이게).
@@ -1500,29 +1512,45 @@ class GraphDelegate(QStyledItemDelegate):
             painter.setBrush(Qt.NoBrush)
             painter.drawPath(path)
 
+        # 통과 레인
+        for col in commit.passthru:
+            x = lane_x(col)
+            line(("pass", col), faint_pen if col == faint_lane else QPen(color(col), 2), x, r.top(), x, r.bottom())
+
+        nx = lane_x(commit.lane)
         # 위쪽(자식)에서 들어오는 선
         for col in commit.child_lanes:
-            painter.setPen(QPen(color(col), 2))
-            link(lane_x(col), r.top(), nx, midy)
+            line(("in", col), QPen(color(col), 2), lane_x(col), r.top(), nx, midy)
         # 노드 위 절반(자식 방향으로 이어지는 세로선)
         if getattr(commit, "has_child", True):   # 자식이 없는 끝 커밋은 위로 선이 이어지면 안 된다
-            painter.setPen(faint_pen if getattr(commit, "faint_up", False) else QPen(color(commit.lane), 2))
-            painter.drawLine(QPointF(nx, r.top()), QPointF(nx, midy))
+            line("up", faint_pen if getattr(commit, "faint_up", False) else QPen(color(commit.lane), 2),
+                 nx, r.top(), nx, midy)
         # 아래쪽(부모)으로 나가는 선
         uncommitted = commit.hash == ""   # '작업 트리' 가상 행
         for col in commit.parent_lanes:
-            painter.setPen(faint_pen if uncommitted else QPen(color(col), 2))
-            link(nx, midy, lane_x(col), r.bottom())
+            line(("out", col), faint_pen if uncommitted else QPen(color(col), 2), nx, midy, lane_x(col), r.bottom())
+
+        # 고른 브랜치: 옅은 후광 위에 굵은 선
+        halo = theme.qc("hl_line")
+        halo.setAlpha(80)
+        for width, c in ((11, halo), (6, theme.qc("hl_line"))):
+            painter.setPen(QPen(c, width, Qt.SolidLine, Qt.FlatCap))
+            for seg in strong:
+                link(*seg)
 
         # 노드('작업 트리' 는 속이 빈 옅은 원: 아직 커밋되지 않음)
+        radius = self.DOT_R
         if uncommitted:
             painter.setPen(faint_pen)
             painter.setBrush(Qt.NoBrush)
+        elif on_branch:
+            radius += 2
+            painter.setPen(QPen(theme.qc("hl_line"), 3))
+            painter.setBrush(theme.qc("surface"))
         else:
             painter.setPen(QPen(color(commit.lane).darker(130), 1))
             painter.setBrush(color(commit.lane))
-        painter.drawEllipse(int(nx - self.DOT_R), int(midy - self.DOT_R),
-                            self.DOT_R * 2, self.DOT_R * 2)
+        painter.drawEllipse(QPointF(nx, midy), radius, radius)
 
         # refs 배지 + 메시지. 로그 전체의 그래프 폭이 아니라 이 행에 그려진 가장 오른쪽 선 바로 옆에서 시작한다.
         last = max([commit.lane, *commit.passthru, *commit.child_lanes, *commit.parent_lanes])
@@ -1649,7 +1677,11 @@ class GraphDelegate(QStyledItemDelegate):
 
         painter.setPen(QPen(text_color))
         msg_rect = r.adjusted(x - r.left() + 2, 0, right - r.right() - 4, 0)
-        elided = fm.elidedText(commit.subject, Qt.ElideRight, msg_rect.width())
+        if on_branch:
+            bold = QFont(option.font)
+            bold.setBold(True)
+            painter.setFont(bold)
+        elided = painter.fontMetrics().elidedText(commit.subject, Qt.ElideRight, msg_rect.width())
         painter.drawText(msg_rect, Qt.AlignVCenter | Qt.AlignLeft, elided)
         painter.restore()
 

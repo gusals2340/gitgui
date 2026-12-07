@@ -47,6 +47,8 @@ PALETTES = {
         "badge_remote_strong": "#1976d2", "badge_local_strong": "#2e7d32", "badge_head_strong": "#e64a19",   # Material Blue 700 / Green 800 / Deep Orange 700
         "badge_strong_text": "#ffffff",
         "current_bg": "#e3f5e8", "current_bd": "#2da44e",
+        # 브랜치 목록에서 고른 브랜치의 줄기 강조
+        "hl_line": "#ff0a8a", "hl_bg": "#ffe0f0", "hl_bg_strong": "#ffb8dc",
     },
     "dark": {
         "bg": "#14181f",
@@ -77,6 +79,7 @@ PALETTES = {
         "badge_remote_strong": "#1976d2", "badge_local_strong": "#2e7d32", "badge_head_strong": "#d84315",   # Material Blue 700 / Green 800 / Deep Orange 800
         "badge_strong_text": "#ffffff",
         "current_bg": "#14301c", "current_bd": "#3fb950",
+        "hl_line": "#ff3da5", "hl_bg": "#3d1230", "hl_bg_strong": "#6b1a50",
     },
 }
 
