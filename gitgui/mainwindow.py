@@ -11,7 +11,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from PySide6.QtCore import QSettings, QSize, Qt
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QIcon,
                            QKeySequence, QPainter, QPalette, QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
@@ -906,7 +906,12 @@ class MainWindow(QMainWindow):
     def _repo_list_clicked(self, item: QListWidgetItem):
         path = item.data(Qt.UserRole)
         if path and (not self.client or os.path.normcase(path) != os.path.normcase(self.client.workdir)):
+            # 클릭한 자리 그대로 둔다: 열기·새로고침 중 어떤 이유로 목록 스크롤이 바뀌어도 되돌린다.
+            sb = self.repo_list.verticalScrollBar()
+            pos = sb.value()
             self.open_repo(path, reorder=False)
+            sb.setValue(pos)
+            QTimer.singleShot(0, lambda: sb.setValue(pos))
 
     # ------------------------------------------------------------- refresh
     def refresh(self):

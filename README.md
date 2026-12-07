@@ -51,7 +51,8 @@ chroot 로 만들어 그 안에서 돌린다. 가상머신이 아니라서 메�
 1. 최초 1회 (root 권한, 인터넷 필요):
    `sudo bash setup/ubuntu/install_chroot.sh`
    (프록시가 필요하면 `sudo http_proxy=주소 https_proxy=주소 bash setup/ubuntu/install_chroot.sh`)
-2. 실행: `bash setup/ubuntu/gitgui.sh [저장소_경로]` — **sudo 를 붙이지 않는다.** root 로 실행하면 스크립트가 거부한다.
+2. 실행: `./setup/ubuntu/gitgui.sh [저장소_경로]` (`bash` 를 붙이지 않아도 된다) — **sudo 를 붙이지 않는다.** root 로 실행하면 스크립트가 거부한다.
+   - 실행이 안 되면(`Permission denied`) 한 번만 `chmod +x setup/ubuntu/*.sh`. 윈도우에서 복사해 와 `bad interpreter` 가 나오면 `sed -i 's/$//' setup/ubuntu/*.sh`.
    번호 메뉴가 나온다: `1` 마운트 + 프로그램 실행(프로그램을 끝내면 마운트도 자동 해제) ·
    `2` 마운트만 · `3` 마운트 해제만 · `0` 나가기.
    다른 앱 창이 아직 떠 있으면 마운트는 해제하지 않고 남긴다.
@@ -170,7 +171,8 @@ setup/ubuntu/         우분투 14.04 chroot 설치·실행 스크립트
 setup/windows/        윈도우 설치·실행·종료 메뉴(gitgui.bat → gitgui_win.ps1)
 setup/mac/            맥 설치·실행·종료 메뉴(gitgui.command → gitgui_mac.sh)
 gitgui/
-  app.py              QApplication 부트스트랩
+  app.py              QApplication 부트스트랩 · 앱 아이콘 설정
+  assets/             앱 아이콘(icon*.png, icon.ico) — `tools/make_icon.py` 로 다시 만든다
   gitclient.py        git subprocess 래퍼 + dataclass (GitClient / Commit / Ref / RepoStatus …)
   models.py           Qt 모델 + 커밋 그래프 레인 계산(build_graph)
   theme.py            디자인 기준값: 색·글꼴·강조 규칙·전체 스타일시트(색/글꼴은 여기서만 정한다)

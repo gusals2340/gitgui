@@ -2,8 +2,10 @@
 """QApplication 부트스트랩."""
 from __future__ import annotations
 
+import os
 import sys
 
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from . import crashlog
