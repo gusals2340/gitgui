@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog,
                                QTableWidget, QTableWidgetItem, QToolTip,
                                QVBoxLayout, QWidget)
 
+from .i18n import tr
 from . import theme
 from .gitclient import GitError
 
@@ -328,21 +329,21 @@ class _DiffPane(QPlainTextEdit):
         menu = QMenu(self)
         n = len(picked)
         if self._ctx_staged:
-            menu.addAction("이 헝크 언스테이지",
+            menu.addAction(tr("이 헝크 언스테이지"),
                            lambda: self.on_hunk_action("unstage", self._ctx_path, patch))
             if n:
-                menu.addAction(f"선택한 줄만 언스테이지 ({n}줄)",
+                menu.addAction(tr(f"선택한 줄만 언스테이지 ({n}줄)"),
                                lambda: self.on_hunk_action("unstage", self._ctx_path, lines_patch(True)))
         else:
-            menu.addAction("이 헝크 스테이지",
+            menu.addAction(tr("이 헝크 스테이지"),
                            lambda: self.on_hunk_action("stage", self._ctx_path, patch))
-            menu.addAction("이 헝크 되돌리기",
+            menu.addAction(tr("이 헝크 되돌리기"),
                            lambda: self.on_hunk_action("discard", self._ctx_path, patch))
             if n:
                 menu.addSeparator()
-                menu.addAction(f"선택한 줄만 스테이지 ({n}줄)",
+                menu.addAction(tr(f"선택한 줄만 스테이지 ({n}줄)"),
                                lambda: self.on_hunk_action("stage", self._ctx_path, lines_patch(False)))
-                menu.addAction(f"선택한 줄만 되돌리기 ({n}줄)",
+                menu.addAction(tr(f"선택한 줄만 되돌리기 ({n}줄)"),
                                lambda: self.on_hunk_action("discard", self._ctx_path, lines_patch(True)))
         menu.exec(self.viewport().mapToGlobal(pos))
 
@@ -719,11 +720,11 @@ class DiffPanel(QWidget):
         self.title_label.setTextFormat(Qt.RichText)
         toggle_row.addWidget(self.title_label)
         toggle_row.addStretch(1)
-        self._prev_hunk_btn = QPushButton("▲ 이전 변경")
-        self._prev_hunk_btn.setToolTip("이전으로 변경된 부분으로 이동해 강조 표시")
+        self._prev_hunk_btn = QPushButton(tr("▲ 이전 변경"))
+        self._prev_hunk_btn.setToolTip(tr("이전으로 변경된 부분으로 이동해 강조 표시"))
         self._prev_hunk_btn.clicked.connect(lambda: self.view.goto_prev_hunk())
-        self._next_hunk_btn = QPushButton("▼ 다음 변경")
-        self._next_hunk_btn.setToolTip("다음으로 변경된 부분으로 이동해 강조 표시")
+        self._next_hunk_btn = QPushButton(tr("▼ 다음 변경"))
+        self._next_hunk_btn.setToolTip(tr("다음으로 변경된 부분으로 이동해 강조 표시"))
         self._next_hunk_btn.clicked.connect(lambda: self.view.goto_next_hunk())
         toggle_row.addWidget(self._prev_hunk_btn)
         toggle_row.addWidget(self._next_hunk_btn)
@@ -750,10 +751,10 @@ class DiffPanel(QWidget):
 
 # diff 파일 상태 → (글자, 색). 색만으로 구분하지 않도록 글자를 같이 쓴다.
 _FILE_STATUS = {
-    "added": ("추가", "diff_add_fg"),
-    "deleted": ("삭제", "diff_del_fg"),
-    "renamed": ("이름 변경", "purple"),
-    "modified": ("수정", "warning"),
+    "added": (tr("추가"), "diff_add_fg"),
+    "deleted": (tr("삭제"), "diff_del_fg"),
+    "renamed": (tr("이름 변경"), "purple"),
+    "modified": (tr("수정"), "warning"),
 }
 
 
@@ -795,7 +796,7 @@ def _diff_title(text: str, hunks: list) -> str:
         by[st] = by.get(st, 0) + 1
     parts = " · ".join(f'<span style="color:{theme.c(_FILE_STATUS[k][1])}">{_FILE_STATUS[k][0]} {v}</span>'
                        for k, v in by.items())
-    return f"<b>파일 {len(files)}개 변경</b>&nbsp;&nbsp;({parts}){counts}"
+    return tr(f"<b>파일 {len(files)}개 변경</b>&nbsp;&nbsp;({parts}){counts}")
 
 
 class CheckoutDialog(QDialog):
@@ -809,23 +810,23 @@ class CheckoutDialog(QDialog):
 
     def __init__(self, parent, short_hash: str, subject: str, branches: list):
         super().__init__(parent)
-        self.setWindowTitle("체크아웃")
+        self.setWindowTitle(tr("체크아웃"))
         self.setMinimumWidth(380)
         self._branches = branches
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(f"커밋 {short_hash}  {subject}"))
+        lay.addWidget(QLabel(tr(f"커밋 {short_hash}  {subject}")))
 
-        self.existing_rb = QRadioButton("기존 브랜치로 이동")
+        self.existing_rb = QRadioButton(tr("기존 브랜치로 이동"))
         self.branch_combo = QComboBox()
         for name, kind, current in branches:
-            label = f"{name} ({'로컬' if kind == 'local' else '원격'})"
-            self.branch_combo.addItem(label + (" — 현재" if current else ""))
+            label = tr(f"{name} (로컬)") if kind == "local" else tr(f"{name} (원격)")
+            self.branch_combo.addItem(label + (tr(" — 현재") if current else ""))
         lay.addWidget(self.existing_rb)
         lay.addWidget(self.branch_combo)
 
-        self.new_rb = QRadioButton("새 브랜치 만들어서 이동")
+        self.new_rb = QRadioButton(tr("새 브랜치 만들어서 이동"))
         self.name_edit = QLineEdit()
-        self.name_edit.setPlaceholderText("새 브랜치 이름")
+        self.name_edit.setPlaceholderText(tr("새 브랜치 이름"))
         lay.addWidget(self.new_rb)
         lay.addWidget(self.name_edit)
 
@@ -909,18 +910,18 @@ class ProgressDialog(QDialog):
         if self._locked:
             self.setWindowFlag(Qt.WindowCloseButtonHint, False)
         lay = QVBoxLayout(self)
-        self.label = QLabel("준비 중…")
+        self.label = QLabel(tr("준비 중…"))
         self.label.setWordWrap(True)
         lay.addWidget(self.label)
         self.bar = QProgressBar()
         self.bar.setRange(0, 0)
         lay.addWidget(self.bar)
         row = QHBoxLayout()
-        self.time_label = QLabel("경과 0초")
+        self.time_label = QLabel(tr("경과 0초"))
         row.addWidget(self.time_label)
         row.addStretch(1)
         if cancelable:
-            self.cancel_btn = QPushButton("취소")
+            self.cancel_btn = QPushButton(tr("취소"))
             self.cancel_btn.clicked.connect(self.reject)
             row.addWidget(self.cancel_btn)
         lay.addLayout(row)
@@ -939,7 +940,7 @@ class ProgressDialog(QDialog):
 
     def _on_tick(self):
         sec = int(time.monotonic() - self._t0)
-        self.time_label.setText(f"경과 {sec // 60}분 {sec % 60}초" if sec >= 60 else f"경과 {sec}초")
+        self.time_label.setText(tr(f"경과 {sec // 60}분 {sec % 60}초") if sec >= 60 else tr(f"경과 {sec}초"))
         if self._status_provider and not self._has_detail:
             text = self._status_provider()
             if text:
@@ -950,8 +951,8 @@ class ProgressDialog(QDialog):
             if not self._cancel_sent:
                 self._cancel_sent = True
                 self.cancel_btn.setEnabled(False)
-                self.cancel_btn.setText("취소 중…")
-                self.label.setText("취소하는 중…")
+                self.cancel_btn.setText(tr("취소 중…"))
+                self.label.setText(tr("취소하는 중…"))
                 self._has_detail = True
                 self.canceled.emit()
             return
@@ -990,7 +991,7 @@ class ProgressDialog(QDialog):
 class GitignoreDialog(QDialog):
     """텍스트 파일 하나를 직접 편집하는 창(.gitignore, git config 파일 등)."""
 
-    def __init__(self, parent, text: str, title: str = ".gitignore 편집"):
+    def __init__(self, parent, text: str, title: str = tr(".gitignore 편집")):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.resize(700, 500)
@@ -1023,7 +1024,7 @@ def _path_row(parent, edit: QLineEdit, caption: str) -> QHBoxLayout:
     """경로 입력칸 + "찾아보기…" 버튼."""
     row = QHBoxLayout()
     row.addWidget(edit, 1)
-    btn = QPushButton("찾아보기…")
+    btn = QPushButton(tr("찾아보기…"))
     btn.clicked.connect(lambda: (lambda d: d and edit.setText(d))(
         QFileDialog.getExistingDirectory(parent, caption, edit.text())))
     row.addWidget(btn)
@@ -1056,18 +1057,18 @@ class CheckListDialog(QDialog):
 class CloneDialog(QDialog):
     def __init__(self, parent, default_dir: str):
         super().__init__(parent)
-        self.setWindowTitle("저장소 클론")
+        self.setWindowTitle(tr("저장소 클론"))
         self.setMinimumWidth(560)
         lay = QVBoxLayout(self)
         form = QFormLayout()
         self.url_edit = QLineEdit()
-        self.url_edit.setPlaceholderText("https://… 또는 git@…:…/….git")
+        self.url_edit.setPlaceholderText(tr("https://… 또는 git@…:…/….git"))
         self.dir_edit = QLineEdit(default_dir)
         self.name_edit = QLineEdit()
-        self.name_edit.setPlaceholderText("비우면 URL 의 저장소 이름")
-        form.addRow("원격 URL:", self.url_edit)
-        form.addRow("저장할 상위 폴더:", _path_row(self, self.dir_edit, "클론할 상위 폴더"))
-        form.addRow("폴더 이름:", self.name_edit)
+        self.name_edit.setPlaceholderText(tr("비우면 URL 의 저장소 이름"))
+        form.addRow(tr("원격 URL:"), self.url_edit)
+        form.addRow(tr("저장할 상위 폴더:"), _path_row(self, self.dir_edit, tr("클론할 상위 폴더")))
+        form.addRow(tr("폴더 이름:"), self.name_edit)
         lay.addLayout(form)
         self._buttons = _ok_cancel(self, lay)
         self.url_edit.textChanged.connect(self._update)
@@ -1085,19 +1086,19 @@ class CloneDialog(QDialog):
 class WorktreeAddDialog(QDialog):
     def __init__(self, parent, default_dir: str, current_branch: str):
         super().__init__(parent)
-        self.setWindowTitle("워크트리 추가")
+        self.setWindowTitle(tr("워크트리 추가"))
         self.setMinimumWidth(560)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("같은 저장소를 다른 폴더에 다른 브랜치로 동시에 체크아웃합니다."))
+        lay.addWidget(QLabel(tr("같은 저장소를 다른 폴더에 다른 브랜치로 동시에 체크아웃합니다.")))
         form = QFormLayout()
         self.path_edit = QLineEdit(default_dir)
         self.branch_edit = QLineEdit()
-        self.branch_edit.setPlaceholderText("새로 만들 브랜치 이름(비우면 시작 위치를 그대로 체크아웃)")
+        self.branch_edit.setPlaceholderText(tr("새로 만들 브랜치 이름(비우면 시작 위치를 그대로 체크아웃)"))
         self.start_edit = QLineEdit(current_branch)
-        self.start_edit.setPlaceholderText("시작 위치(브랜치/커밋), 비우면 HEAD")
-        form.addRow("워크트리 폴더:", _path_row(self, self.path_edit, "워크트리 폴더"))
-        form.addRow("새 브랜치:", self.branch_edit)
-        form.addRow("시작 위치:", self.start_edit)
+        self.start_edit.setPlaceholderText(tr("시작 위치(브랜치/커밋), 비우면 HEAD"))
+        form.addRow(tr("워크트리 폴더:"), _path_row(self, self.path_edit, tr("워크트리 폴더")))
+        form.addRow(tr("새 브랜치:"), self.branch_edit)
+        form.addRow(tr("시작 위치:"), self.start_edit)
         lay.addLayout(form)
         self._buttons = _ok_cancel(self, lay)
         self.path_edit.textChanged.connect(self._update)
@@ -1115,34 +1116,34 @@ class RepoSettingsDialog(QDialog):
     """저장소별 git 설정(로컬 config). 빈 값/"(설정 안 함)"은 해당 키를 지운다(전역 값 사용)."""
 
     FIELDS = [
-        ("user.name", "작성자 이름", None),
-        ("user.email", "작성자 이메일", None),
-        ("pull.rebase", "Pull 방식", ["(설정 안 함)", "false", "true"]),
-        ("core.autocrlf", "줄바꿈 변환(autocrlf)", ["(설정 안 함)", "true", "input", "false"]),
-        ("fetch.prune", "Fetch 시 사라진 원격 브랜치 정리", ["(설정 안 함)", "true", "false"]),
-        ("push.autoSetupRemote", "Push 때 업스트림 자동 설정", ["(설정 안 함)", "true", "false"]),
+        ("user.name", tr("작성자 이름"), None),
+        ("user.email", tr("작성자 이메일"), None),
+        ("pull.rebase", tr("Pull 방식"), [tr("(설정 안 함)"), "false", "true"]),
+        ("core.autocrlf", tr("줄바꿈 변환(autocrlf)"), [tr("(설정 안 함)"), "true", "input", "false"]),
+        ("fetch.prune", tr("Fetch 시 사라진 원격 브랜치 정리"), [tr("(설정 안 함)"), "true", "false"]),
+        ("push.autoSetupRemote", tr("Push 때 업스트림 자동 설정"), [tr("(설정 안 함)"), "true", "false"]),
     ]
 
     def __init__(self, parent, values: dict, globals_: dict):
         super().__init__(parent)
-        self.setWindowTitle("저장소 설정")
+        self.setWindowTitle(tr("저장소 설정"))
         self.setMinimumWidth(520)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("이 저장소에만 적용됩니다(.git/config). 비우면 전역 설정을 따릅니다."))
+        lay.addWidget(QLabel(tr("이 저장소에만 적용됩니다(.git/config). 비우면 전역 설정을 따릅니다.")))
         form = QFormLayout()
         self._widgets = {}
         for key, label, choices in self.FIELDS:
             hint = globals_.get(key, "")
             if choices is None:
                 w = QLineEdit(values.get(key, ""))
-                w.setPlaceholderText(f"전역: {hint}" if hint else "(전역 값 없음)")
+                w.setPlaceholderText(tr(f"전역: {hint}") if hint else tr("(전역 값 없음)"))
             else:
                 w = QComboBox()
                 w.addItems(choices)
                 cur = values.get(key, "")
                 w.setCurrentIndex(choices.index(cur) if cur in choices else 0)
                 if hint:
-                    w.setToolTip(f"전역 값: {hint}")
+                    w.setToolTip(tr(f"전역 값: {hint}"))
             self._widgets[key] = w
             form.addRow(f"{label}:", w)
         lay.addLayout(form)
@@ -1165,16 +1166,16 @@ class InteractiveRebaseDialog(QDialog):
 
     def __init__(self, parent, commits: list):
         super().__init__(parent)
-        self.setWindowTitle("인터랙티브 리베이스")
+        self.setWindowTitle(tr("인터랙티브 리베이스"))
         self.resize(640, 420)
         self._commits = list(commits)   # 과거 -> 최신 순, 화면도 같은 순서(위 = 과거)
 
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel(
-            "위에서 아래로 적용됩니다(위 = 과거 커밋). 행을 선택하고 ▲▼로 순서를 바꿀 수 있습니다."))
+            tr("위에서 아래로 적용됩니다(위 = 과거 커밋). 행을 선택하고 ▲▼로 순서를 바꿀 수 있습니다.")))
 
         self.table = QTableWidget(len(self._commits), 3)
-        self.table.setHorizontalHeaderLabels(["동작", "커밋", "메시지"])
+        self.table.setHorizontalHeaderLabels([tr("동작"), tr("커밋"), tr("메시지")])
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
@@ -1193,9 +1194,9 @@ class InteractiveRebaseDialog(QDialog):
         lay.addWidget(self.table)
 
         btn_row = QHBoxLayout()
-        up = QPushButton("▲ 위로")
+        up = QPushButton(tr("▲ 위로"))
         up.clicked.connect(lambda: self._move(-1))
-        down = QPushButton("▼ 아래로")
+        down = QPushButton(tr("▼ 아래로"))
         down.clicked.connect(lambda: self._move(1))
         btn_row.addWidget(up)
         btn_row.addWidget(down)
@@ -1241,17 +1242,17 @@ class ConflictResolveDialog(QDialog):
     def __init__(self, parent, path: str, base_text: str, ours_text: str,
                 theirs_text: str, merged_text: str):
         super().__init__(parent)
-        self.setWindowTitle(f"충돌 해결 — {path}")
+        self.setWindowTitle(tr(f"충돌 해결 — {path}"))
         self.resize(1000, 650)
 
         lay = QVBoxLayout(self)
         top = QSplitter(Qt.Horizontal)
-        top.addWidget(self._readonly_pane("BASE(공통 조상)", base_text))
-        top.addWidget(self._readonly_pane("OURS(내 쪽)", ours_text))
-        top.addWidget(self._readonly_pane("THEIRS(상대 쪽)", theirs_text))
+        top.addWidget(self._readonly_pane(tr("BASE(공통 조상)"), base_text))
+        top.addWidget(self._readonly_pane(tr("OURS(내 쪽)"), ours_text))
+        top.addWidget(self._readonly_pane(tr("THEIRS(상대 쪽)"), theirs_text))
         lay.addWidget(top, 3)
 
-        lay.addWidget(QLabel("<b>결과(직접 편집 후 저장)</b>"))
+        lay.addWidget(QLabel(tr("<b>결과(직접 편집 후 저장)</b>")))
         self.editor = QPlainTextEdit()
         self.editor.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.editor.setFont(self._mono_font())
@@ -1259,9 +1260,9 @@ class ConflictResolveDialog(QDialog):
         lay.addWidget(self.editor, 2)
 
         btn_row = QHBoxLayout()
-        use_ours = QPushButton("우리 것 전체 사용")
+        use_ours = QPushButton(tr("우리 것 전체 사용"))
         use_ours.clicked.connect(lambda: self.editor.setPlainText(ours_text))
-        use_theirs = QPushButton("상대 것 전체 사용")
+        use_theirs = QPushButton(tr("상대 것 전체 사용"))
         use_theirs.clicked.connect(lambda: self.editor.setPlainText(theirs_text))
         btn_row.addWidget(use_ours)
         btn_row.addWidget(use_theirs)
@@ -1288,7 +1289,7 @@ class ConflictResolveDialog(QDialog):
         view.setReadOnly(True)
         view.setLineWrapMode(QPlainTextEdit.NoWrap)
         view.setFont(cls._mono_font())
-        view.setPlainText(text or "(없음 — 추가/삭제된 쪽)")
+        view.setPlainText(text or tr("(없음 — 추가/삭제된 쪽)"))
         lay.addWidget(view)
         return w
 
@@ -1302,12 +1303,12 @@ class RemoteManagerDialog(QDialog):
     def __init__(self, parent, client):
         super().__init__(parent)
         self.client = client
-        self.setWindowTitle("원격 관리")
+        self.setWindowTitle(tr("원격 관리"))
         self.resize(560, 320)
         lay = QVBoxLayout(self)
 
         self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(["이름", "URL"])
+        self.table.setHorizontalHeaderLabels([tr("이름"), "URL"])
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
@@ -1316,8 +1317,8 @@ class RemoteManagerDialog(QDialog):
         lay.addWidget(self.table)
 
         btn_row = QHBoxLayout()
-        for text, slot in [("추가…", self._add), ("삭제", self._remove),
-                           ("이름 변경…", self._rename), ("URL 변경…", self._set_url)]:
+        for text, slot in [(tr("추가…"), self._add), (tr("삭제"), self._remove),
+                           (tr("이름 변경…"), self._rename), (tr("URL 변경…"), self._set_url)]:
             b = QPushButton(text)
             b.clicked.connect(slot)
             btn_row.addWidget(b)
@@ -1350,14 +1351,14 @@ class RemoteManagerDialog(QDialog):
         try:
             fn()
         except GitError as e:
-            QMessageBox.critical(self, "git 오류", str(e))
+            QMessageBox.critical(self, tr("git 오류"), str(e))
         self._reload()
 
     def _add(self):
-        name, ok = QInputDialog.getText(self, "원격 추가", "이름:")
+        name, ok = QInputDialog.getText(self, tr("원격 추가"), tr("이름:"))
         if not ok or not name:
             return
-        url, ok = QInputDialog.getText(self, "원격 추가", "URL:")
+        url, ok = QInputDialog.getText(self, tr("원격 추가"), "URL:")
         if not ok or not url:
             return
         self._run(lambda: self.client.remote_add(name, url))
@@ -1366,7 +1367,7 @@ class RemoteManagerDialog(QDialog):
         name = self._selected_name()
         if not name:
             return
-        if QMessageBox.question(self, "원격 삭제", f"'{name}' 을(를) 삭제할까요?") != QMessageBox.Yes:
+        if QMessageBox.question(self, tr("원격 삭제"), tr(f"'{name}' 을(를) 삭제할까요?")) != QMessageBox.Yes:
             return
         self._run(lambda: self.client.remote_remove(name))
 
@@ -1374,7 +1375,7 @@ class RemoteManagerDialog(QDialog):
         name = self._selected_name()
         if not name:
             return
-        new, ok = QInputDialog.getText(self, "이름 변경", "새 이름:", text=name)
+        new, ok = QInputDialog.getText(self, tr("이름 변경"), tr("새 이름:"), text=name)
         if not ok or not new or new == name:
             return
         self._run(lambda: self.client.remote_rename(name, new))
@@ -1384,7 +1385,7 @@ class RemoteManagerDialog(QDialog):
         if not name:
             return
         cur_url = self.table.item(self.table.currentRow(), 1).text()
-        url, ok = QInputDialog.getText(self, "URL 변경", "새 URL:", text=cur_url)
+        url, ok = QInputDialog.getText(self, tr("URL 변경"), tr("새 URL:"), text=cur_url)
         if not ok or not url:
             return
         self._run(lambda: self.client.remote_set_url(name, url))
@@ -1513,7 +1514,7 @@ class GraphDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.Antialiasing, False)
         fm = option.fontMetrics
         if is_current:
-            label = "현재 위치"
+            label = tr("현재 위치")
             w = fm.horizontalAdvance(label) + 10
             painter.setBrush(theme.qc("badge_local"))
             painter.setPen(QPen(theme.qc("current_bd")))
@@ -1583,7 +1584,7 @@ class GraphDelegate(QStyledItemDelegate):
                 rn = remote_of[n]
                 lab = _ref_label(rn, k)
                 prefix = rn[:len(rn) - len(n)]          # "origin/"
-                tail_txt = f"{n} (로컬)"
+                tail_txt = tr(f"{n} (로컬)")
                 segs[(lab, k)] = ([("HEAD → ", "head")] if k == "head" else []) + \
                                  [(prefix, "remote"), (tail_txt, k)]
                 refs.append((lab, k))
@@ -1603,7 +1604,7 @@ class GraphDelegate(QStyledItemDelegate):
         if option.widget is not None and hasattr(option.widget, "viewport"):
             right = min(right, option.widget.viewport().rect().right())
         limit = right - max(120, int((right - r.left()) * 0.25)) - tail_w
-        more_w = fm.horizontalAdvance("+99개 더 태그 +99개") + 10
+        more_w = fm.horizontalAdvance(tr("+99개 더 태그 +99개")) + 10
         self._hidden_refs.pop(index.row(), None)
         for i, (label, kind) in enumerate(body):
             w = fm.horizontalAdvance(label) + 10
@@ -1618,8 +1619,8 @@ class GraphDelegate(QStyledItemDelegate):
                 n_tag = sum(1 for _lb, k in hidden if k == "tag")
                 n_br = sum(1 for lb, k in hidden if k in ("head", "local") or
                            (k == "remote" and lb.split("/", 1)[-1] not in local_names))
-                text = (f"+{n_br}개 더" if n_br else "") + (" " if n_br and n_tag else "") + \
-                       (f"태그 +{n_tag}개" if n_tag else "")
+                text = (tr(f"+{n_br}개 더") if n_br else "") + (" " if n_br and n_tag else "") + \
+                       (tr(f"태그 +{n_tag}개") if n_tag else "")
                 if text:
                     x = badge(x, text, "more")
                 break
@@ -1639,7 +1640,7 @@ class GraphDelegate(QStyledItemDelegate):
     def helpEvent(self, event, view, option, index):
         hidden = self._hidden_refs.get(index.row())
         if event.type() == QEvent.ToolTip and hidden:
-            QToolTip.showText(event.globalPos(), "접힌 ref:\n" + "\n".join(hidden), view)
+            QToolTip.showText(event.globalPos(), tr("접힌 ref:\n") + "\n".join(hidden), view)
             return True
         return super().helpEvent(event, view, option, index)
 
@@ -1652,11 +1653,11 @@ def _ref_label(name: str, kind: str) -> str:
     # HEAD 는 노란색만으로는 "지금 체크아웃된 곳"인지 안 보인다는 지적대로 글자로 명시.
     if kind == "head":
         # 로컬인지 아닌지는 배지 폭이 모자라도 반드시 브랜치 이름 옆에 글자로 쓴다(사용자 지시).
-        return "HEAD (분리됨)" if name == "HEAD" else f"HEAD → {name} (로컬)"
+        return tr("HEAD (분리됨)") if name == "HEAD" else tr(f"HEAD → {name} (로컬)")
     if kind == "local":
-        return f"{name} (로컬)"
+        return tr(f"{name} (로컬)")
     if kind == "remote_head":
-        return f"{name} (원격 기본)"
+        return tr(f"{name} (원격 기본)")
     return name
 
 

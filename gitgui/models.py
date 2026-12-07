@@ -6,6 +6,7 @@ import datetime as _dt
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 
+from .i18n import tr
 from .widgets import status_icon
 
 
@@ -69,7 +70,7 @@ def build_graph(commits: list) -> int:
 
 # -------------------------------------------------------------- log model
 class LogModel(QAbstractTableModel):
-    COLS = ["그래프 / 메시지", "작성자", "날짜", "커밋"]
+    COLS = [tr("그래프 / 메시지"), tr("작성자"), tr("날짜"), tr("커밋")]
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -120,7 +121,7 @@ class LogModel(QAbstractTableModel):
 
 # ----------------------------------------------------- file-change model
 class FileChangeModel(QAbstractTableModel):
-    COLS = ["이름", "상태", "폴더"]
+    COLS = [tr("이름"), tr("상태"), tr("폴더")]
 
     def __init__(self, parent=None):
         super().__init__(parent)

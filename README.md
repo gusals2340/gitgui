@@ -46,13 +46,22 @@ python run.py [저장소_경로]
 - 앱 안의 git 은 20.04 의 git 2.25 이다(14.04 의 1.9.1 이 아님).
 - 도구 메뉴의 "탐색기에서 열기"는 기본 파일 관리자로, "터미널 열기"는 설치된 터미널 프로그램으로 열린다(없으면 안내 창).
 
+## 언어 (English / 한국어)
+
+- **처음 실행하면 영어**로 뜬다. 메뉴 막대 맨 오른쪽 **Language(언어)** 메뉴에서 English / 한국어를 고른다.
+- 고른 언어는 저장되어 다음 실행부터 그대로 뜬다(`QSettings` 의 `language`). 고른 직후 "지금 다시 시작할까요?"에서 "예"를 누르면 바로 바뀐다.
+- 번역은 `gitgui/i18n.py` 의 `tr("한국어 원문")` 과 영어 사전 `gitgui/i18n_en.py` 로 한다. 사전에 없는 문구는 한국어 그대로 나온다.
+- 시험·자동화용: 환경변수 `GITGUI_LANG=ko` 또는 `en` 이 있으면 저장값보다 우선한다.
+- 영어로 바꾸지 않는 것: 커밋 메시지·브랜치 이름·diff 같은 저장소 안의 데이터, 설치 스크립트(setup/) 메뉴.
+
 ## 화면 미리보기
 
 보기 메뉴에서 라이트/다크 테마를 바꿀 수 있다(선택은 저장된다).
 
-| 라이트 | 다크 |
-|---|---|
-| ![라이트 테마](docs/images/ui_light.png) | ![다크 테마](docs/images/ui_dark.png) |
+| 언어 | 라이트 | 다크 |
+|---|---|---|
+| English | ![라이트 영어](docs/images/ui_light_en.png) | ![다크 영어](docs/images/ui_dark_en.png) |
+| 한국어 | ![라이트 한국어](docs/images/ui_light_ko.png) | ![다크 한국어](docs/images/ui_dark_ko.png) |
 
 ## 화면 구성
 
@@ -121,6 +130,7 @@ python run.py [저장소_경로]
 | 저장소 | 목록 항목을 클릭하면 그 자리 그대로 저장소가 열림(맨 위로 올라가거나 스크롤이 튀지 않음). 새 경로를 열 때만 맨 위에 추가 |
 | 파일 | 충돌 파일 더블클릭/우클릭 → 3-way 충돌 해결 창(base/ours/theirs 나란히 보고, 전체 선택 또는 직접 편집 후 저장+스테이지) |
 | 보기 | 메뉴 → Reflog, 라이트/다크 테마 전환(선택 저장, Qt 다크모드 동기화 무시) |
+| 언어 | 메뉴 → English / 한국어(기본 영어, 선택 저장, 다시 시작하면 바로 적용) |
 | 저장소 | 좌측 상단 목록(그룹에 넣지 않은 최근 저장소 최대 30개 + 그룹별 저장소) 클릭으로 전환 |
 | 저장소 | 목록 각 항목에 "저장소이름 (체크아웃된 브랜치)" 표시, 체크아웃 등으로 새로고침하면 현재 저장소 항목도 바로 갱신 |
 | 저장소 | 목록 각 항목에 상태 점(회색=경로 없음/닫힘, 주황=변경 있음, 파랑=ahead·behind 있음, 초록=정상) |
@@ -156,6 +166,7 @@ setup/mac/            맥 설치·실행·종료 메뉴(gitgui.command → gitgu
 gitgui/
   app.py              QApplication 부트스트랩 · 앱 아이콘 설정
   assets/             앱 아이콘(icon*.png, icon.ico) — `tools/make_icon.py` 로 다시 만든다
+  i18n.py             화면 문구 번역 tr() · 언어 저장/복원 (영어 사전은 i18n_en.py)
   gitclient.py        git subprocess 래퍼 + dataclass (GitClient / Commit / Ref / RepoStatus …)
   models.py           Qt 모델 + 커밋 그래프 레인 계산(build_graph)
   theme.py            디자인 기준값: 색·글꼴·강조 규칙·전체 스타일시트(색/글꼴은 여기서만 정한다)

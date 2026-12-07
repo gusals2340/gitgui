@@ -12,6 +12,8 @@ import threading
 
 from PySide6.QtCore import QEventLoop, QObject, QThread, QTimer, Signal
 
+from .i18n import tr
+
 
 class GitTask(QObject):
     """콜러블 하나를 별도 스레드에서 실행하고 결과를 시그널로 보낸다."""
@@ -158,4 +160,4 @@ def run_blocking(parent, fn, label, *, delay_ms=300, cancelable=False,
     timer.deleteLater()
     loop.deleteLater()
     # 이벤트 루프가 결과 없이 끝나는 경우(앱 종료 중 등)에도 KeyError 로 죽지 않게 한다.
-    return result.get("ok", False), result.get("msg", "작업이 중단되었습니다.")
+    return result.get("ok", False), result.get("msg", tr("작업이 중단되었습니다."))

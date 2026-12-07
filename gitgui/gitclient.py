@@ -17,6 +17,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
+from .i18n import tr
+
 # Windows 에서 콘솔 창이 깜빡이지 않도록
 _NO_WINDOW = 0
 if os.name == "nt":
@@ -34,7 +36,7 @@ class GitError(RuntimeError):
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
-        msg = stderr.strip() or stdout.strip() or f"git {' '.join(args)} 실패 (코드 {returncode})"
+        msg = stderr.strip() or stdout.strip() or tr(f"git {' '.join(args)} 실패 (코드 {returncode})")
         super().__init__(msg)
 
 
@@ -51,11 +53,11 @@ class FileChange:
     @property
     def display_status(self) -> str:
         if self.conflicted:
-            return "충돌"
+            return tr("충돌")
         code = self.index_status if self.staged else self.work_status
         return {
-            "M": "수정", "A": "추가", "D": "삭제", "R": "이름변경",
-            "C": "복사", "?": "추적안함", "!": "무시됨", "T": "타입변경",
+            "M": tr("수정"), "A": tr("추가"), "D": tr("삭제"), "R": tr("이름변경"),
+            "C": tr("복사"), "?": tr("추적안함"), "!": tr("무시됨"), "T": tr("타입변경"),
         }.get(code.strip(), code.strip() or "?")
 
     @property
@@ -115,7 +117,7 @@ class Cancelled(Exception):
     """사용자가 진행 팝업에서 취소를 눌러 작업이 멈췄다."""
 
     def __init__(self):
-        super().__init__("취소됨")
+        super().__init__(tr("취소됨"))
 
 
 class GitClient:
@@ -222,11 +224,11 @@ class GitClient:
             now = time.monotonic()
             if on_step and now - last_emit > 0.05:   # 폴더마다 보내면 화면이 밀리므로 0.05초 간격
                 last_emit = now
-                on_step(len(found), 0, f"찾은 저장소 {len(found)}개 — 검사 중: {cur}")
+                on_step(len(found), 0, tr(f"찾은 저장소 {len(found)}개 — 검사 중: {cur}"))
             if ".git" in dirs or ".git" in files:
                 found.append(cur)
                 if on_step:
-                    on_step(len(found), 0, f"찾은 저장소 {len(found)}개 — 방금 찾음: {os.path.basename(cur) or cur}")
+                    on_step(len(found), 0, tr(f"찾은 저장소 {len(found)}개 — 방금 찾음: {os.path.basename(cur) or cur}"))
                 dirs[:] = []          # 저장소 안쪽은 더 들어가지 않음(서브모듈은 별도 메뉴)
                 continue
             if cur.count(os.sep) - base_depth >= max_depth:
@@ -296,7 +298,7 @@ class GitClient:
             flag, rest = line[0], line[1:].split()
             if len(rest) < 2:
                 continue
-            state = {"-": "초기화 안 됨", "+": "다른 커밋", "U": "충돌"}.get(flag, "정상")
+            state = {"-": tr("초기화 안 됨"), "+": tr("다른 커밋"), "U": tr("충돌")}.get(flag, tr("정상"))
             res.append((rest[1], state, rest[0][:9]))
         return res
 
@@ -490,13 +492,13 @@ class GitClient:
             # Windows 에서 open() 이 디렉터리를 "Permission denied"(Errno 13)로
             # 거부해 diff 패널이 깨진 것처럼 보였다 — 미리 걸러 안내 문구를 보여준다.
             if os.path.isdir(full):
-                return f"(디렉터리 전체가 추적되지 않음: {path}\n" \
-                      "폴더 자체는 diff 로 보여줄 수 없습니다. 하위 파일을 개별적으로 커밋하거나 .gitignore 를 확인하세요.)"
+                return tr(f"(디렉터리 전체가 추적되지 않음: {path}\n" \
+                      "폴더 자체는 diff 로 보여줄 수 없습니다. 하위 파일을 개별적으로 커밋하거나 .gitignore 를 확인하세요.)")
             try:
                 with open(full, "r", encoding="utf-8", errors="replace") as f:
                     body = f.read()
             except OSError as e:
-                return f"(파일을 읽을 수 없음: {e})"
+                return tr(f"(파일을 읽을 수 없음: {e})")
             return "".join(f"+{ln}\n" for ln in body.splitlines())
         return self._run("diff", "--", path, check=False)
 
