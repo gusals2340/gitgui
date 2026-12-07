@@ -1316,9 +1316,10 @@ class MainWindow(QMainWindow):
         paths = self.staged_model.paths(self._selected_rows(self.staged_view))
         self._do(lambda: self.client.unstage(paths))
 
-    def commit_selected(self):
-        """변경됨 목록에서 고른 파일만 바로 커밋한다(메시지를 묻고, 다른 스테이지 파일은 건드리지 않음)."""
-        paths = self.unstaged_model.paths(self._selected_rows(self.unstaged_view))
+    def commit_selected(self, view=None):
+        """목록(변경됨 또는 스테이지됨)에서 고른 파일만 바로 커밋한다(메시지를 묻고, 다른 스테이지 파일은 건드리지 않음)."""
+        view = view or self.unstaged_view
+        paths = view.model().paths(self._selected_rows(view))
         if not paths:
             return
         msg, ok = QInputDialog.getMultiLineText(
@@ -1408,21 +1409,95 @@ class MainWindow(QMainWindow):
         if not fc:
             return
         menu = QMenu(self)
+        paths = view.model().paths(rows)   # 고른 파일 전부(복사·열기·삭제·무시는 이 목록에 적용)
         # 작업 트리 목록(변경됨/스테이지됨)에서는 기본 동작을 맨 위에 둔다. 선택한 파일 전부에 적용된다.
         if view is self.unstaged_view:
             menu.addAction(tr("스테이지에 올리기  (Ctrl+T)"), self.stage_selected)
-            menu.addAction(tr("이 파일만 커밋…"), self.commit_selected)
+            menu.addAction(tr("이 파일만 커밋…"), lambda *_: self.commit_selected(self.unstaged_view))
             menu.addAction(tr("되돌리기(변경 버림)…"), self.discard_selected)
+            menu.addAction(tr("삭제(디스크에서 지움)…"), lambda *_: self._delete_files(paths))
+            # 추적 중인 파일은 .gitignore 에 넣어도 계속 추적되므로, 추적 안 하는 새 파일(?)에만 켠다.
+            untracked = all(fc2.work_status == "?" for fc2 in
+                            (view.model().item_at(r) for r in rows) if fc2)
+            ign = menu.addMenu(tr("무시(.gitignore)") if untracked else tr("무시(.gitignore) — 추적 중인 파일은 불가"))
+            ign.setEnabled(untracked)
+            if untracked:
+                self._fill_ignore_menu(ign, paths)
             menu.addSeparator()
         elif view is self.staged_view:
             menu.addAction(tr("언스테이지(스테이지에서 내리기)  (Ctrl+U)"), self.unstage_selected)
+            menu.addAction(tr("이 파일만 커밋…"), lambda *_: self.commit_selected(self.staged_view))
             menu.addSeparator()
         if fc.conflicted:
             menu.addAction(tr("충돌 해결…"), lambda: self._resolve_conflict(fc.path))
             menu.addSeparator()
         menu.addAction("Blame", lambda: self._show_blame(fc.path))
-        menu.addAction(tr("파일 히스토리"), lambda: self._show_file_log(fc.path))
+        menu.addAction(tr("파일 히스토리(로그)"), lambda: self._show_file_log(fc.path))
+        menu.addSeparator()
+        menu.addAction(tr("파일 열기"), lambda *_: self._open_files(paths))
+        menu.addAction(tr("폴더에서 보기"), lambda *_: self._reveal_file(paths[0]))
+        menu.addAction(tr("경로 복사"), lambda *_: self._copy_text(
+            "\n".join(os.path.join(self.client.workdir, p) for p in paths)))
+        menu.addAction(tr("상대 경로 복사"), lambda *_: self._copy_text("\n".join(paths)))
+        menu.addAction(tr("이름 복사"), lambda *_: self._copy_text(
+            "\n".join(os.path.basename(p.rstrip("/")) for p in paths)))
         menu.exec(view.viewport().mapToGlobal(pos))
+
+    def _copy_text(self, text: str):
+        QApplication.clipboard().setText(text)
+        self.statusBar().showMessage(tr(f"복사했습니다: {text.splitlines()[0] if text else ''}"), 4000)
+
+    def _open_files(self, paths):
+        """파일을 연결된 기본 프로그램으로 연다(윈도우·맥·리눅스 공통)."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        for p in paths:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.join(self.client.workdir, p)))
+
+    def _reveal_file(self, path: str):
+        """파일 관리자에서 그 파일이 든 폴더를 연다(윈도우·맥은 파일을 골라 줌)."""
+        import subprocess
+        full = os.path.normpath(os.path.join(self.client.workdir, path))
+        try:
+            if sys.platform == "win32" and os.path.exists(full):
+                subprocess.Popen(["explorer", "/select,", full])
+                return
+            if sys.platform == "darwin" and os.path.exists(full):
+                subprocess.Popen(["open", "-R", full])
+                return
+        except OSError:
+            pass
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(full) if os.path.exists(full) else self.client.workdir))
+
+    def _delete_files(self, paths):
+        if not paths:
+            return
+        if QMessageBox.question(self, tr("삭제"),
+                                tr("선택한 파일을 디스크에서 지웁니다. 되돌릴 수 없습니다. 계속할까요?\n\n") +
+                                "\n".join(paths)) != QMessageBox.Yes:
+            return
+        self._do(lambda: self.client.delete_files(paths), tr("삭제"))
+
+    def _fill_ignore_menu(self, menu, paths):
+        """무시 하위 메뉴: 이 파일 / 확장자 / 폴더. 고른 항목을 .gitignore 에 덧붙인다."""
+        p0 = paths[0].rstrip("/")
+        ext = os.path.splitext(p0)[1]
+        folder = os.path.dirname(p0)
+        choices = [(tr(f"이 파일 무시: {p0}"), ["/" + q.rstrip("/") + ("/" if q.endswith("/") else "") for q in paths])]
+        if ext:
+            choices.append((tr(f"확장자 무시: *{ext}"), ["*" + ext]))
+        if folder:
+            choices.append((tr(f"폴더 무시: {folder}/"), ["/" + folder + "/"]))
+        for label, pats in choices:
+            menu.addAction(label, lambda *_, pats=pats: self._ignore(pats))
+
+    def _ignore(self, patterns):
+        added = self.client.ignore(patterns)
+        self.statusBar().showMessage(
+            tr(f".gitignore 에 추가: {', '.join(added)}") if added else tr("이미 .gitignore 에 있습니다"), 5000)
+        self.refresh()
 
     def _show_blame(self, path):
         ok, text = run_blocking(self, lambda: self.client.blame(path), f"Blame — {path}")

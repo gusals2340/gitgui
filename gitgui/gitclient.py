@@ -669,6 +669,30 @@ class GitClient:
             args.append("--amend")
         return self._run(*args)
 
+    def delete_files(self, paths):
+        """작업 폴더에서 파일(폴더면 통째로)을 디스크에서 지운다. 추적 중이던 파일은 '삭제됨' 변경으로 남는다."""
+        import shutil
+        for p in paths:
+            full = os.path.join(self.workdir, p)
+            if os.path.isdir(full):
+                shutil.rmtree(full)
+            elif os.path.exists(full):
+                os.remove(full)
+
+    def ignore(self, patterns) -> list:
+        """.gitignore 맨 끝에 패턴을 덧붙인다(이미 있는 줄은 건너뜀). 새로 넣은 패턴 목록을 돌려준다."""
+        gi = os.path.join(self.workdir, ".gitignore")
+        old = ""
+        if os.path.exists(gi):
+            with open(gi, "r", encoding="utf-8", errors="replace") as f:
+                old = f.read()
+        have = set(old.splitlines())
+        new = [p for p in dict.fromkeys(patterns) if p not in have]
+        if new:
+            with open(gi, "w", encoding="utf-8", newline="\n") as f:
+                f.write(old + ("" if not old or old.endswith("\n") else "\n") + "\n".join(new) + "\n")
+        return new
+
     def commit_paths(self, message: str, paths) -> str:
         """지정한 파일만 커밋한다(스테이지에 올린 다른 파일은 그대로 남김). 추적 안 하는 새 파일·삭제도 포함."""
         self.stage(paths)
