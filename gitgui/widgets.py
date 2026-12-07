@@ -1543,7 +1543,19 @@ class GraphDelegate(QStyledItemDelegate):
             painter.drawText(x + 5, midy + fm.ascent() // 2 - 1, label)
             return x + w + 4
 
-        refs = [(_ref_label(n, k), k) for n, k in _parse_refs(commit.refs)]
+        parsed = _parse_refs(commit.refs)
+        # 같은 이름의 로컬과 원격(origin/x)이 같은 커밋에 있으면 배지를 하나로 합친다:
+        # 원격 이름 뒤에 "(로컬)" 을 붙여 두 브랜치가 같은 자리에 있음을 가장 좁은 칸으로 알린다.
+        remote_of = {n.split("/", 1)[-1]: n for n, k in parsed if k == "remote"}
+        merged = {n for n, k in parsed if k in ("head", "local") and n in remote_of}
+        refs = []
+        for n, k in parsed:
+            if k == "remote" and n.split("/", 1)[-1] in {m for m in merged}:
+                continue
+            if k in ("head", "local") and n in merged:
+                refs.append((_ref_label(remote_of[n], k), k))
+            else:
+                refs.append((_ref_label(n, k), k))
         # HEAD(현재 체크아웃) 와 origin/HEAD 배지는 칸이 모자라도 절대 접지 않는다.
         # HEAD 는 맨 앞, origin/HEAD 는 맨 뒤에 고정하고, 나머지 브랜치/태그만 메시지
         # 자리(행 폭의 25%, 최소 120px)와 뒤에 고정할 배지 폭을 뺀 칸에 들어가는 만큼
