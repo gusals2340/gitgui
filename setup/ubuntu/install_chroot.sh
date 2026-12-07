@@ -1,10 +1,10 @@
 #!/bin/bash
 # 우분투 14.04 에서 GitGui 를 돌리기 위한 20.04(focal) chroot 환경을 만든다. (최초 1회)
 #
-#   sudo -E bash setup/install_chroot.sh
+#   sudo -E bash setup/ubuntu/install_chroot.sh
 #
 # 프록시를 쓰면 먼저 export http_proxy=... https_proxy=... 를 하고 `sudo -E` 로 실행한다.
-# 환경 위치를 바꾸려면: sudo -E GITGUI_ROOT=/경로 bash setup/install_chroot.sh
+# 환경 위치를 바꾸려면: sudo -E GITGUI_ROOT=/경로 bash setup/ubuntu/install_chroot.sh
 set -e
 
 ROOT="${GITGUI_ROOT:-/opt/gitgui-root}"

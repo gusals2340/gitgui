@@ -1,7 +1,7 @@
 #!/bin/bash
 # 우분투 14.04 에서 GitGui 실행 (install_chroot.sh 로 만든 20.04 chroot 안에서 돈다).
 #
-#   bash setup/gitgui.sh [저장소_경로]        (sudo 를 붙이지 않는다. 필요한 곳은 스크립트가 알아서 sudo 를 쓴다)
+#   bash setup/ubuntu/gitgui.sh [저장소_경로]        (sudo 를 붙이지 않는다. 필요한 곳은 스크립트가 알아서 sudo 를 쓴다)
 #
 # 실행하면 번호 메뉴가 나온다.
 #   1) 마운트 + 프로그램 실행 (프로그램을 끝내면 마운트도 같이 해제)
@@ -25,7 +25,7 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 if [ ! -x "$ROOT/bin/bash" ]; then
-    echo "chroot 환경이 없습니다. 먼저: sudo bash setup/install_chroot.sh" >&2
+    echo "chroot 환경이 없습니다. 먼저: sudo bash setup/ubuntu/install_chroot.sh" >&2
     exit 1
 fi
 
@@ -54,7 +54,7 @@ if [ "$GITGUI_UMOUNT" = "1" ]; then
 fi
 
 # 심볼릭 링크를 풀어 실제 경로로 맞춘다(링크가 가리키는 곳도 연결 대상 안에 있어야 chroot 안에서 보인다).
-HERE="$(cd "$(dirname "$0")/.." && pwd -P)"
+HERE="$(cd "$(dirname "$0")/../.." && pwd -P)"
 ARGS=()
 for a in "$@"; do
     if [ -d "$a" ]; then ARGS+=("$(cd "$a" && pwd -P)"); else ARGS+=("$a"); fi
