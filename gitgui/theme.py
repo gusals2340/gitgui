@@ -43,6 +43,8 @@ PALETTES = {
         "badge_head": "#ffe29a", "badge_head_bd": "#d98e04",
         "badge_local": "#d5f0dc", "badge_remote": "#d6e6ff", "badge_tag": "#ecdcff",
         "badge_other": "#eceff1", "badge_bd": "#9aa5b4", "badge_text": "#1c2430",
+        # 합친 배지(원격+로컬)용 진한 색 — 구간이 한눈에 갈리도록 흰 글자와 함께 쓴다
+        "badge_remote_strong": "#1f6feb", "badge_local_strong": "#1a7f37", "badge_head_strong": "#b45f06", "badge_strong_text": "#ffffff",
         "current_bg": "#e3f5e8", "current_bd": "#2da44e",
     },
     "dark": {
@@ -71,6 +73,7 @@ PALETTES = {
         "badge_head": "#5a4410", "badge_head_bd": "#d29922",
         "badge_local": "#17361f", "badge_remote": "#173055", "badge_tag": "#34244f",
         "badge_other": "#232b36", "badge_bd": "#4a5565", "badge_text": "#dfe5ee",
+        "badge_remote_strong": "#2f6fd0", "badge_local_strong": "#238636", "badge_head_strong": "#9a6700", "badge_strong_text": "#ffffff",
         "current_bg": "#14301c", "current_bd": "#3fb950",
     },
 }

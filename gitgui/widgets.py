@@ -1532,24 +1532,27 @@ class GraphDelegate(QStyledItemDelegate):
             parts = segs.get((label, kind))
             if parts:
                 # 합친 배지: "origin/" 구간은 원격 색, 나머지 "브랜치명 (로컬)" 구간은 로컬(또는 HEAD) 색. 테두리는 하나.
-                bgkey = {"head": "badge_head", "local": "badge_local", "remote": "badge_remote"}
+                bgkey = {"head": "badge_head_strong", "local": "badge_local_strong", "remote": "badge_remote_strong"}
                 path = QPainterPath()
                 path.addRoundedRect(x, r.top() + 3, w, r.height() - 6, 3, 3)
                 painter.save()
                 painter.setClipPath(path)
                 painter.setPen(Qt.NoPen)
                 px = x
+                spans = []
                 for si, (txt, sk) in enumerate(parts):
                     sw = fm.horizontalAdvance(txt) + (5 if si == 0 else 0) + (5 if si == len(parts) - 1 else 0)
                     painter.setBrush(theme.qc(bgkey[sk]))
                     painter.drawRect(px, r.top() + 3, sw, r.height() - 6)
+                    spans.append((px + (5 if si == 0 else 0), txt))
                     px += sw
                 painter.restore()
                 painter.setBrush(Qt.NoBrush)
                 painter.setPen(QPen(theme.qc("badge_head_bd"), 2) if kind == "head" else QPen(theme.qc("badge_bd")))
                 painter.drawRoundedRect(x, r.top() + 3, w, r.height() - 6, 3, 3)
-                painter.setPen(QPen(theme.qc("badge_text")))
-                painter.drawText(x + 5, midy + fm.ascent() // 2 - 1, label)
+                painter.setPen(QPen(theme.qc("badge_strong_text")))   # 진한 바탕 위 흰 글자로 대비를 높인다
+                for tx, txt in spans:
+                    painter.drawText(tx, midy + fm.ascent() // 2 - 1, txt)
                 return x + w + 4
             if kind == "more":
                 painter.setBrush(theme.qc("warning_soft"))
