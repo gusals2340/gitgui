@@ -395,7 +395,9 @@ class GitClient:
         """
         # --decorate=full: %D 를 refs/heads/…, refs/remotes/… 로 받아야 "feature/a" 같은
         # 슬래시 있는 로컬 브랜치를 원격으로 잘못 분류하지 않는다(_parse_refs).
-        args = ["log", f"--pretty=format:{self._LOG_FMT}", f"-n{limit}", "--date-order",
+        # --topo-order: 한 브랜치의 커밋을 이어서 보여 준다. 날짜순은 브랜치가 섞여 긴 선이 여러 개 생기고,
+        # 글이 그 선들 오른쪽에 한 줄로 정렬돼 보였다.
+        args = ["log", f"--pretty=format:{self._LOG_FMT}", f"-n{limit}", "--topo-order",
                 "--decorate=full"]
         if refs is None:
             args.append("--all")
