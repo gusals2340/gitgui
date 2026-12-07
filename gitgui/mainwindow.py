@@ -1113,7 +1113,7 @@ class MainWindow(QMainWindow):
         on_step(4, total, tr("진행 중인 작업 확인 중"))
         op = client.current_operation()
         changed = st.unstaged or st.staged or st.conflicts
-        head = "" if changed else client.head_hash()
+        head = client.head_hash()   # 변경이 있어도 필요하다: '작업 트리' 행을 HEAD 커밋 바로 위에 넣는다
         return {"st": st, "refs": refs, "stashes": stashes, "commits": commits, "op": op, "head": head}
 
     def _apply_refresh(self, data: dict):
@@ -1125,14 +1125,17 @@ class MainWindow(QMainWindow):
 
         # 아직 커밋되지 않은 작업 트리 변경을 그래프 맨 위에 가상 행으로 보여준다.
         changed = {fc.path for fc in st.unstaged} | {fc.path for fc in st.staged} | {fc.path for fc in st.conflicts}
+        head = data["head"]
         if changed:
-            head_hash = commits[0].hash if commits else ""
-            wt = Commit(hash="", short="", parents=[head_hash] if head_hash else [],
+            # 가상 행은 로그 맨 위가 아니라 실제 HEAD 커밋 바로 위에 둔다. 브랜치가 여러 개면 맨 위 커밋이
+            # HEAD 가 아니라서, 체크아웃된 브랜치 배지(HEAD → 브랜치 (로컬))가 붙은 행과 떨어져 보였다.
+            pos = next((i for i, c in enumerate(commits) if c.hash == head), None)
+            parent = head if pos is not None else (commits[0].hash if commits else "")
+            wt = Commit(hash="", short="", parents=[parent] if parent else [],
                        author_name="", when=int(time.time()),
                        subject=tr(f"작업 트리 ({len(changed)}개 변경)"), current=True)
-            commits = [wt] + commits
+            commits = commits[:pos or 0] + [wt] + commits[pos or 0:]
         else:
-            head = data["head"]
             for c in commits:
                 if c.hash == head:
                     c.current = True
