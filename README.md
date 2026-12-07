@@ -29,6 +29,19 @@ python run.py [저장소_경로]
 - 고른 환경은 `setup/windows/.gitgui_env.json` 에 저장한다(저장소에는 올리지 않는다).
 - git 이 PATH 에 있어야 한다(7번에서 확인).
 
+### 맥(macOS)에서 설치·실행·종료 (`setup/mac/`)
+
+터미널에서 아래를 한 번 실행한 뒤 `setup/mac/gitgui.command` 를 더블클릭하거나 `bash setup/mac/gitgui_mac.sh` 로 연다. 메뉴 번호는 윈도우와 같다.
+
+```bash
+chmod +x setup/mac/gitgui.command setup/mac/gitgui_mac.sh
+```
+
+- 파이썬은 시스템/Homebrew `python3`(3.9~3.13)의 `.venv` 또는 conda(Miniforge·Anaconda) 환경 중 고른다. 없으면 `brew install python@3.11 git` 을 안내한다.
+- git 이 없으면 `xcode-select --install` 또는 `brew install git`.
+- 도구 메뉴의 "탐색기에서 열기"는 Finder, "터미널 열기"는 Terminal 앱으로 열린다.
+- **맥 실기에서는 아직 시험하지 못했다**(문법 검사와 함수 단위 점검만 함). 막히면 오류 글을 알려 달라.
+
 ### 우분투 14.04 에서 실행 (chroot, `setup/ubuntu/`)
 
 14.04 는 glibc 2.19·Python 3.4 라서 PySide6 가 직접 설치되지 않는다. 20.04 파일 시스템을
@@ -47,7 +60,7 @@ chroot 로 만들어 그 안에서 돌린다. 가상머신이 아니라서 메�
   `GITGUI_BINDS="/work" bash setup/ubuntu/gitgui.sh` 처럼 폴더를 더 연결한다.
 - 연결 해제: 메뉴 `3` 또는 `GITGUI_UMOUNT=1 bash setup/ubuntu/gitgui.sh` (재부팅해도 풀린다).
 - 앱 안의 git 은 20.04 의 git 2.25 이다(14.04 의 1.9.1 이 아님).
-- 도구 메뉴의 "탐색기에서 열기"·"터미널(cmd) 열기"는 Windows 전용이라 리눅스에서는 동작하지 않는다.
+- 도구 메뉴의 "탐색기에서 열기"는 기본 파일 관리자로, "터미널 열기"는 설치된 터미널 프로그램으로 열린다(없으면 안내 창).
 
 ## 화면 미리보기
 
@@ -155,6 +168,7 @@ chroot 로 만들어 그 안에서 돌린다. 가상머신이 아니라서 메�
 run.py                진입점
 setup/ubuntu/         우분투 14.04 chroot 설치·실행 스크립트
 setup/windows/        윈도우 설치·실행·종료 메뉴(gitgui.bat → gitgui_win.ps1)
+setup/mac/            맥 설치·실행·종료 메뉴(gitgui.command → gitgui_mac.sh)
 gitgui/
   app.py              QApplication 부트스트랩
   gitclient.py        git subprocess 래퍼 + dataclass (GitClient / Commit / Ref / RepoStatus …)

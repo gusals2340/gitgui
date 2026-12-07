@@ -13,3 +13,4 @@ dist/
 setup/windows/.gitgui_env.json
 setup/windows/.gitgui.pid
 .venv/
+setup/mac/.gitgui_env

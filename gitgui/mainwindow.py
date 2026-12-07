@@ -1724,14 +1724,27 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"비교: {a} → {b}", 5000)
 
     def _open_in_explorer(self):
-        if self.client:
-            os.startfile(self.client.workdir)
+        if self.client:   # 윈도우·맥·리눅스 공통(기본 파일 관리자로 연다)
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.client.workdir))
 
     def _open_terminal(self):
-        if self.client:
-            import subprocess
-            subprocess.Popen(["cmd.exe", "/K"], cwd=self.client.workdir,
-                             creationflags=subprocess.CREATE_NEW_CONSOLE)
+        if not self.client:
+            return
+        import shutil
+        import subprocess
+        wd = self.client.workdir
+        if sys.platform == "win32":
+            subprocess.Popen(["cmd.exe", "/K"], cwd=wd, creationflags=subprocess.CREATE_NEW_CONSOLE)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-a", "Terminal", wd])
+        else:   # 리눅스: 설치된 터미널 중 처음 찾은 것
+            for t in ("x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "xterm"):
+                if shutil.which(t):
+                    subprocess.Popen([t], cwd=wd)
+                    return
+            QMessageBox.information(self, "터미널", "실행할 수 있는 터미널 프로그램을 찾지 못했습니다.")
 
     def _run_report(self, title, fn):
         if not self.client:
