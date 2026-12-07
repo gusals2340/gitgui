@@ -1525,8 +1525,32 @@ class GraphDelegate(QStyledItemDelegate):
             painter.drawText(x + 5, midy + fm.ascent() // 2 - 1, label)
             painter.setFont(option.font)
             x += w + 4
+        segs = {}   # (라벨, 종류) -> [(글자, 색 종류), ...]  합친 배지를 구간별 색으로 칠하기 위한 정보
+
         def badge(x, label, kind):
             w = fm.horizontalAdvance(label) + 10
+            parts = segs.get((label, kind))
+            if parts:
+                # 합친 배지: "origin/" 구간은 원격 색, 나머지 "브랜치명 (로컬)" 구간은 로컬(또는 HEAD) 색. 테두리는 하나.
+                bgkey = {"head": "badge_head", "local": "badge_local", "remote": "badge_remote"}
+                path = QPainterPath()
+                path.addRoundedRect(x, r.top() + 3, w, r.height() - 6, 3, 3)
+                painter.save()
+                painter.setClipPath(path)
+                painter.setPen(Qt.NoPen)
+                px = x
+                for si, (txt, sk) in enumerate(parts):
+                    sw = fm.horizontalAdvance(txt) + (5 if si == 0 else 0) + (5 if si == len(parts) - 1 else 0)
+                    painter.setBrush(theme.qc(bgkey[sk]))
+                    painter.drawRect(px, r.top() + 3, sw, r.height() - 6)
+                    px += sw
+                painter.restore()
+                painter.setBrush(Qt.NoBrush)
+                painter.setPen(QPen(theme.qc("badge_head_bd"), 2) if kind == "head" else QPen(theme.qc("badge_bd")))
+                painter.drawRoundedRect(x, r.top() + 3, w, r.height() - 6, 3, 3)
+                painter.setPen(QPen(theme.qc("badge_text")))
+                painter.drawText(x + 5, midy + fm.ascent() // 2 - 1, label)
+                return x + w + 4
             if kind == "more":
                 painter.setBrush(theme.qc("warning_soft"))
                 painter.setPen(QPen(theme.qc("warning")))
@@ -1553,7 +1577,13 @@ class GraphDelegate(QStyledItemDelegate):
             if k == "remote" and n.split("/", 1)[-1] in {m for m in merged}:
                 continue
             if k in ("head", "local") and n in merged:
-                refs.append((_ref_label(remote_of[n], k), k))
+                rn = remote_of[n]
+                lab = _ref_label(rn, k)
+                prefix = rn[:len(rn) - len(n)]          # "origin/"
+                tail_txt = f"{n} (로컬)"
+                segs[(lab, k)] = ([("HEAD → ", "head")] if k == "head" else []) + \
+                                 [(prefix, "remote"), (tail_txt, k)]
+                refs.append((lab, k))
             else:
                 refs.append((_ref_label(n, k), k))
         # HEAD(현재 체크아웃) 와 origin/HEAD 배지는 칸이 모자라도 절대 접지 않는다.
