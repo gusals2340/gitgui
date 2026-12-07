@@ -1127,14 +1127,14 @@ class MainWindow(QMainWindow):
         changed = {fc.path for fc in st.unstaged} | {fc.path for fc in st.staged} | {fc.path for fc in st.conflicts}
         head = data["head"]
         if changed:
-            # 가상 행은 로그 맨 위가 아니라 실제 HEAD 커밋 바로 위에 둔다. 브랜치가 여러 개면 맨 위 커밋이
-            # HEAD 가 아니라서, 체크아웃된 브랜치 배지(HEAD → 브랜치 (로컬))가 붙은 행과 떨어져 보였다.
-            pos = next((i for i, c in enumerate(commits) if c.hash == head), None)
-            parent = head if pos is not None else (commits[0].hash if commits else "")
+            # 가상 행은 맨 위에 두고, 선은 로그 맨 위 커밋이 아니라 실제 HEAD 커밋에 잇는다.
+            # (예전에는 맨 위 커밋에 이어 브랜치가 여럿이면 엉뚱한 커밋에 붙어 현재 브랜치 배지와 떨어져 보였다.)
+            in_log = any(c.hash == head for c in commits)
+            parent = head if in_log else (commits[0].hash if commits else "")
             wt = Commit(hash="", short="", parents=[parent] if parent else [],
                        author_name="", when=int(time.time()),
                        subject=tr(f"작업 트리 ({len(changed)}개 변경)"), current=True)
-            commits = commits[:pos or 0] + [wt] + commits[pos or 0:]
+            commits = [wt] + commits
         else:
             for c in commits:
                 if c.hash == head:
