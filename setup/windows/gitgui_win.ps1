@@ -1,7 +1,7 @@
 ﻿# GitGui 윈도우용 설치·실행·종료 메뉴.
 # 더블클릭용은 setup\windows\gitgui.bat 이다. 파이썬은 아나콘다(conda) 환경 또는 내장(시스템) 파이썬의 venv 중 고른다.
 # 선택한 환경은 setup\.gitgui_env.json 에 저장한다(저장소에는 올리지 않는다).
-param([switch]$Run, [switch]$Build, [string[]]$AppArgs = @())   # -Run: 앱만 실행(바탕화면 바로가기), -Build: exe 빌드(build_exe.bat)
+param([switch]$Run, [switch]$Build, [switch]$Release, [string[]]$AppArgs = @())   # -Run: 앱만 실행(바탕화면 바로가기), -Build: exe 빌드(build_exe.bat), -Release: 새 버전 배포(release.bat)
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -227,6 +227,65 @@ function Build-Exe {
     Say "옮길 때는 dist\GitGui 폴더를 통째로 옮기세요."
 }
 
+# ---------- 새 버전 배포 (setup\windows\release.bat) ----------
+# 버전을 올려 커밋하고 v 태그를 푸시한다. exe 빌드와 릴리스 게시는 GitHub(.github\workflows\build.yml)가 한다.
+function Publish-Release {
+    Set-Location $Root
+    if ((& git rev-parse --abbrev-ref HEAD) -ne "master") { Say "master 브랜치에서만 배포합니다." Yellow; return }
+    $dirty = @(& git status --porcelain)
+    if ($dirty) { Say "커밋하지 않은 파일이 있습니다. 먼저 커밋하세요:`n$($dirty -join "`n")" Yellow; return }
+
+    $remote = @(& git ls-remote --tags origin)
+    if ($LASTEXITCODE) { Say "원격 저장소에 연결하지 못했습니다." Red; return }
+    $published = @($remote | ForEach-Object { ($_ -split "refs/tags/")[1] -replace '\^\{\}$', '' })
+    $pending = @(& git tag -l "v*" --sort=-v:refname | Where-Object { $published -notcontains $_ })   # 만들고 아직 안 올린 태그
+
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $init = Join-Path $Root "gitgui\__init__.py"
+    $readme = Join-Path $Root "README.md"
+    $text = [IO.File]::ReadAllText($init)
+    $cur = [regex]::Match($text, '__version__ = "([^"]+)"').Groups[1].Value
+    Say "`n[배포] 지금 버전: $cur   배포한 태그: $($published -join ', ')" Cyan
+    $def = if ($pending) { $pending[0].TrimStart('v') } else { "" }
+    $ver = (Read-Host $(if ($def) { "새 버전 [Enter=$def]" } else { "새 버전 (예: 1.1)" })).Trim().TrimStart('v')
+    if (-not $ver) { $ver = $def }
+    if ($ver -notmatch '^\d+(\.\d+){1,2}$') { Say "버전은 1.1 또는 1.1.2 처럼 숫자로 입력하세요." Yellow; return }
+    $tag = "v$ver"
+    if ($published -contains $tag) { Say "$tag 는 이미 배포했습니다. 다른 버전을 입력하세요." Yellow; return }
+    if ((Read-Host "$tag 를 GitHub 에 올려 공개합니다. 계속할까요? (y/N)") -ne "y") { Say "취소했습니다." Yellow; return }
+
+    [IO.File]::WriteAllText($init, ($text -replace '__version__ = "[^"]+"', "__version__ = `"$ver`""), $utf8)
+    [IO.File]::WriteAllText($readme, ([IO.File]::ReadAllText($readme) -replace 'GitGui-v[\d.]+-windows\.zip', "GitGui-$tag-windows.zip"), $utf8)
+    & git add -- gitgui/__init__.py README.md
+    if (@(& git diff --cached --name-only)) {
+        & git commit -m "버전 $ver" | Out-Host
+        if ($LASTEXITCODE) { Say "커밋에 실패했습니다." Red; return }
+    }
+    & git tag -f $tag | Out-Host
+    & git push --atomic origin master $tag | Out-Host
+    if ($LASTEXITCODE) { Say "푸시에 실패했습니다. 위 오류를 고친 뒤 다시 실행해 같은 버전을 입력하세요." Red; return }
+
+    if ((& git remote get-url origin) -notmatch 'github\.com[:/](.+?)(\.git)?$') { Say "푸시했습니다." Green; return }
+    $repo = $Matches[1]
+    Wait-Release $repo $tag (& git rev-parse HEAD)
+}
+
+function Wait-Release($repo, $tag, $sha) {
+    $api = "https://api.github.com/repos/$repo"; $h = @{ "User-Agent" = "client" }
+    Say "`nGitHub 가 빌드하는 중입니다(보통 몇 분). 창을 닫아도 빌드는 계속됩니다." Cyan
+    foreach ($i in 1..40) {
+        Start-Sleep -Seconds 30
+        try { $run = @((Invoke-RestMethod "$api/actions/runs?head_sha=$sha&event=push" -Headers $h).workflow_runs | Where-Object { $_.head_branch -eq $tag })[0] }
+        catch { continue }
+        Say "  $($i * 30)초: $(if ($run) { $run.status } else { '대기' })"
+        if ($run.status -ne "completed") { continue }
+        if ($run.conclusion -eq "success") { Say "`n배포 완료: https://github.com/$repo/releases/tag/$tag" Green }
+        else { Say "`n빌드가 실패했습니다: $($run.html_url)" Red }
+        return
+    }
+    Say "20분이 지나 확인을 멈춥니다: https://github.com/$repo/actions" Yellow
+}
+
 function Pip-Install($python) {
     Say "`npip 와 패키지 설치 중..." Cyan
     & $python -m pip install --upgrade pip
@@ -332,6 +391,11 @@ function New-Shortcut {
 if ($env:GITGUI_WIN_NOMENU) { return }   # 시험용: 함수만 불러오고 메뉴는 열지 않는다
 if ($Build) {
     try { Build-Exe } catch { Say "오류: $_" Red }
+    Pause-Key
+    return
+}
+if ($Release) {
+    try { Publish-Release } catch { Say "오류: $_" Red }
     Pause-Key
     return
 }

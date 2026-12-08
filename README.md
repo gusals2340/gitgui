@@ -102,7 +102,7 @@ python run.py [저장소_경로]
 
 ## 실행 파일(exe) 만들기
 
-`setup\windowsuild_exe.bat` 을 더블클릭합니다. 파이썬 환경(아나콘다 환경 또는 내장 파이썬 venv)을 고르면 필요한 모듈을 확인하고 빌드합니다.
+`setup\windows\build_exe.bat` 을 더블클릭합니다. 파이썬 환경(아나콘다 환경 또는 내장 파이썬 venv)을 고르면 필요한 모듈을 확인하고 빌드합니다.
 
 직접 실행하려면:
 
@@ -113,6 +113,14 @@ python tools/build_exe.py
 - 결과는 `dist/GitGui/GitGui.exe` 입니다. `dist/GitGui` 폴더를 통째로 옮겨서 씁니다(약 110MB).
 - 만드는 PC 에는 PySide6 와 PyInstaller 가 있어야 합니다. 쓰는 PC 에는 git 만 있으면 됩니다.
 - 코드를 고친 뒤에는 다시 만들어야 반영됩니다.
+
+## 새 버전 배포(윈도우)
+
+`setup\windows\release.bat` 을 더블클릭하고 새 버전(예: `1.1`)을 입력합니다. 먼저 바뀐 코드를 커밋해 두어야 합니다.
+
+1. 버전 파일과 README 의 zip 이름을 바꿔 커밋합니다.
+2. `v1.1` 태그를 만들어 `master` 와 함께 푸시합니다.
+3. GitHub 가 exe 를 빌드해 Releases 에 zip 을 올립니다. 창에 진행 상태와 결과 주소가 나옵니다.
 
 ## 내려받아 쓰기(윈도우)
 
