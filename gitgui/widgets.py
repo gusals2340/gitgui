@@ -1393,6 +1393,29 @@ class RemoteManagerDialog(QDialog):
         self._run(lambda: self.client.remote_set_url(name, url))
 
 
+REPO_CURRENT_ROLE = Qt.UserRole + 3   # 지금 열어 보고 있는 저장소인지
+
+
+class RepoItemDelegate(QStyledItemDelegate):
+    """현재 저장소는 배경색 + 왼쪽 띠 + "▶" + 굵게. 선택이 풀려도 남는다."""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        if index.data(REPO_CURRENT_ROLE):
+            name = option.text.lstrip()
+            option.text = option.text[:len(option.text) - len(name)] + "▶ " + name
+            option.font.setBold(True)
+
+    def paint(self, painter, option, index):
+        current = index.data(REPO_CURRENT_ROLE)
+        if current:
+            painter.fillRect(option.rect, theme.qc("current_bg"))
+        super().paint(painter, option, index)
+        if current:
+            r = option.rect
+            painter.fillRect(r.x(), r.y(), 4, r.height(), theme.qc("current_bd"))
+
+
 class RepoListWidget(QListWidget):
     """저장소 목록. 저장소를 끌어다 그룹 머리글(또는 그 그룹 안 저장소) 위에 놓으면 그 그룹으로,
     그룹에 속하지 않은 저장소나 빈 곳에 놓으면 그룹에서 뺀다. 실제 이동은 repo_dropped 를 받는 쪽이 한다."""
@@ -1401,6 +1424,7 @@ class RepoListWidget(QListWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setItemDelegate(RepoItemDelegate(self))
         self.setDragEnabled(True)
         self.setAcceptDrops(True)
         self.setDropIndicatorShown(True)

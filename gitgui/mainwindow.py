@@ -31,7 +31,8 @@ from .models import FileChangeModel, LogModel, mark_branch
 from .widgets import (CheckListDialog, CheckoutDialog, CloneDialog, ConflictResolveDialog,
                       DiffPanel, GitignoreDialog, GraphDelegate, InteractiveRebaseDialog,
                       ProgressDialog, RemoteManagerDialog, RepoListWidget, RepoSettingsDialog, TextDialog,
-                      WorktreeAddDialog, _parse_refs, action_icon, avatar_pixmap)
+                      WorktreeAddDialog, _parse_refs, action_icon, avatar_pixmap,
+                      REPO_CURRENT_ROLE)
 from .workers import run_async, run_blocking
 
 
@@ -607,6 +608,7 @@ class MainWindow(QMainWindow):
         self.status_label.setText(tr("저장소 없음"))
         self._set("last_repo", "")
         self.repo_list.clearSelection()
+        self._mark_current_repo("")
 
     # ------------------------------------------------------------ worktree
     def _add_worktree(self):
@@ -759,17 +761,15 @@ class MainWindow(QMainWindow):
         self._populate_repo_list(recents, current=path, use_cache=True)   # 새로 넣은 것만 읽는다
 
     def _mark_current_repo(self, path: str):
-        """목록을 다시 그리지 않고 현재 저장소 항목만 굵게 + 선택으로 바꾼다(스크롤 위치 유지)."""
-        cur = self._pkey(path)
+        """목록을 다시 그리지 않고 현재 저장소 강조 + 선택만 옮긴다(스크롤 위치 유지). 빈 경로면 강조를 지운다."""
+        cur = self._pkey(path) if path else None
         for i in range(self.repo_list.count()):
             it = self.repo_list.item(i)
             p = it.data(Qt.UserRole)
             if not p:
                 continue
             is_cur = self._pkey(p) == cur
-            f = it.font()
-            f.setBold(is_cur)
-            it.setFont(f)
+            it.setData(REPO_CURRENT_ROLE, is_cur)
             if is_cur:
                 it.setSelected(True)
 
@@ -889,12 +889,10 @@ class MainWindow(QMainWindow):
             it.setData(Qt.UserRole + 2, group)      # 속한 그룹 이름(없으면 None)
             it.setIcon(self._dot_icon(theme.c(color_key)))
             it.setToolTip(f"{path}\n{tip}")
-            if current and self._pkey(path) == self._pkey(current):
-                f = it.font()
-                f.setBold(True)
-                it.setFont(f)
-                it.setSelected(True)
             self.repo_list.addItem(it)
+            if current and self._pkey(path) == self._pkey(current):
+                it.setData(REPO_CURRENT_ROLE, True)
+                it.setSelected(True)   # 목록에 넣은 뒤라야 선택된다
 
         for path in recents:
             if self._pkey(path) not in grouped:
