@@ -51,3 +51,6 @@ PyInstaller.__main__.run([
 _dist = os.path.join(ROOT, "dist", "GitGui")
 shutil.copy(os.path.join(ROOT, "LICENSE"), _dist)
 shutil.copytree(os.path.join(ROOT, "docs", "licenses"), os.path.join(_dist, "licenses"), dirs_exist_ok=True)
+
+# build 는 빌드 중간 파일(여기의 exe 는 실행되지 않는다). 성공하면 지우고, 실패하면 위에서 멈춰 원인 확인용으로 남는다.
+shutil.rmtree(os.path.join(ROOT, "build"), ignore_errors=True)
