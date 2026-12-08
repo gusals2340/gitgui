@@ -102,6 +102,10 @@ python run.py [저장소_경로]
 
 ## 실행 파일(exe) 만들기
 
+`setup\windowsuild_exe.bat` 을 더블클릭합니다. 파이썬 환경(아나콘다 환경 또는 내장 파이썬 venv)을 고르면 필요한 모듈을 확인하고 빌드합니다.
+
+직접 실행하려면:
+
 ```powershell
 python tools/build_exe.py
 ```

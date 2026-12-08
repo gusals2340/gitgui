@@ -1,7 +1,7 @@
 ﻿# GitGui 윈도우용 설치·실행·종료 메뉴.
 # 더블클릭용은 setup\windows\gitgui.bat 이다. 파이썬은 아나콘다(conda) 환경 또는 내장(시스템) 파이썬의 venv 중 고른다.
 # 선택한 환경은 setup\.gitgui_env.json 에 저장한다(저장소에는 올리지 않는다).
-param([switch]$Run, [string[]]$AppArgs = @())   # -Run: 메뉴 없이 앱만 실행(바탕화면 바로가기가 쓴다)
+param([switch]$Run, [switch]$Build, [string[]]$AppArgs = @())   # -Run: 앱만 실행(바탕화면 바로가기), -Build: exe 빌드(build_exe.bat)
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -128,7 +128,16 @@ function New-CondaEnv($roots) {
 }
 
 function Install-Env {
-    Say "`n[설치] 아나콘다를 찾는 중..." Cyan
+    $s = Select-Python "설치"
+    if (-not $s) { return }
+    Save-Cfg $s.kind $s.python $s.conda $s.name
+    Use-CondaPath $s.python
+    Pip-Install $s.python
+}
+
+# 아나콘다 환경 / 새 환경 / 내장 파이썬 venv 중 하나를 고르게 한다(설치와 exe 빌드가 같이 쓴다).
+function Select-Python($title) {
+    Say "`n[$title] 아나콘다를 찾는 중..." Cyan
     $roots = @(Find-CondaRoots)
     $envs = @()
     if ($roots) {
@@ -177,9 +186,45 @@ function Install-Env {
         $own = @($roots | Where-Object { $python.StartsWith("$_\", [StringComparison]::OrdinalIgnoreCase) })
         $conda = if ($own) { $own[0] } else { $roots[0] }
     }
-    Save-Cfg $kind $python $conda $name
+    return @{ kind = $kind; python = $python; conda = $conda; name = $name }
+}
+
+# ---------- exe 빌드 (setup\windows\build_exe.bat) ----------
+function Build-Exe {
+    $python = $null
+    $c = Load-Cfg
+    if ($c -and (Test-Path $c.python)) {
+        Say "`n지금 앱이 쓰는 환경: $($c.python) (파이썬 $(Py-Version $c.python))"
+        if ((Read-Host "이 환경으로 빌드할까요? (Y=예 / n=다른 환경 고르기)") -ne "n") { $python = $c.python }
+    }
+    if (-not $python) { $s = Select-Python "빌드"; if (-not $s) { return }; $python = $s.python }
     Use-CondaPath $python
-    Pip-Install $python
+
+    Say "`n[모듈 확인]" Cyan
+    $need = @(
+        @{ module = "PySide6"; pip = @("-r", $Req) },
+        @{ module = "PyInstaller"; pip = @("pyinstaller==6.21.0") })
+    $missing = @()
+    foreach ($m in $need) {
+        & $python -c "import importlib.util,sys;sys.exit(0 if importlib.util.find_spec('$($m.module)') else 1)"
+        if ($LASTEXITCODE) { Say "  $($m.module): 없음" Yellow; $missing += $m } else { Say "  $($m.module): 있음" Green }
+    }
+    foreach ($m in $missing) {
+        if ((Read-Host "$($m.module) 을(를) 이 환경에 설치할까요? (y/N)") -ne "y") { Say "모듈이 없어 빌드를 멈춥니다." Yellow; return }
+        $a = @("-m", "pip", "install") + $m.pip
+        & $python @a | Out-Host
+        if ($LASTEXITCODE) { Say "설치에 실패했습니다. 위 오류를 확인하세요." Red; return }
+    }
+
+    $exe = Join-Path $Root "dist\GitGui\GitGui.exe"
+    if (@(Get-Process GitGui -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })) {
+        Say "빌드한 GitGui.exe 가 실행 중입니다. 창을 닫고 다시 하세요." Yellow; return
+    }
+    Say "`n[빌드] 1~3분 걸립니다..." Cyan
+    & $python (Join-Path $Root "tools\build_exe.py") | Out-Host
+    if ($LASTEXITCODE -or -not (Test-Path $exe)) { Say "빌드에 실패했습니다. 위 오류를 확인하세요." Red; return }
+    Say "`n빌드 완료: $exe" Green
+    Say "옮길 때는 dist\GitGui 폴더를 통째로 옮기세요."
 }
 
 function Pip-Install($python) {
@@ -285,6 +330,11 @@ function New-Shortcut {
 
 # ---------- 시작 ----------
 if ($env:GITGUI_WIN_NOMENU) { return }   # 시험용: 함수만 불러오고 메뉴는 열지 않는다
+if ($Build) {
+    try { Build-Exe } catch { Say "오류: $_" Red }
+    Pause-Key
+    return
+}
 if ($Run) {                               # 메뉴 없이 앱만 실행
     if (-not (Need-Env)) { Read-Host "환경이 없습니다. 메뉴로 열어 1번(설치)을 먼저 하세요. Enter" | Out-Null }
     else { Start-App $false }
