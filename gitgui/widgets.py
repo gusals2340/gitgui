@@ -8,10 +8,10 @@ import os
 import re
 import time
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap,
                            QPolygonF, QTextBlockFormat, QTextCharFormat, QTextCursor)
-from PySide6.QtWidgets import (QComboBox, QDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog,
                                QDialogButtonBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QInputDialog,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem,
@@ -1452,6 +1452,20 @@ class RepoListWidget(QListWidget):
         e.accept()
         if path and target != src.data(Qt.UserRole + 2):
             QTimer.singleShot(0, lambda: self.repo_dropped.emit(path, target))   # 목록을 다시 그리기 전에 드롭 처리를 끝낸다
+
+
+class SmoothScroll(QObject):
+    """앱의 모든 목록·표·트리를 칸 단위가 아니라 픽셀 단위로 스크롤한다. QApplication 에 한 번 건다."""
+
+    STEP = 16   # 스크롤바 화살표 한 번의 이동량(px). 휠 한 칸은 보통 이것의 3배
+
+    def eventFilter(self, obj, e):
+        if e.type() == QEvent.Polish and isinstance(obj, QAbstractItemView):
+            obj.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+            obj.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+            obj.horizontalScrollBar().setSingleStep(self.STEP)
+            obj.verticalScrollBar().setSingleStep(self.STEP)
+        return False
 
 
 class LogView(QTableView):

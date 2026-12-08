@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from . import crashlog
 from .mainwindow import MainWindow
+from .widgets import SmoothScroll
 
 
 def main(argv=None):
@@ -23,6 +24,8 @@ def main(argv=None):
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("gitgui.GitGui")
     app.setWindowIcon(QIcon(os.path.join(os.path.dirname(__file__), "assets", "icon.png")))
+
+    app.installEventFilter(SmoothScroll(app))   # 창을 만들기 전에 걸어야 모든 목록에 적용된다
 
     start = argv[0] if argv else ""
     win = MainWindow(start)
