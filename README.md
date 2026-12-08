@@ -120,6 +120,24 @@ python tools/build_exe.py
 2. `GitGui\GitGui.exe` 를 실행합니다. PC 에 git 이 설치돼 있어야 합니다.
 3. 코드 서명이 없어 처음에 윈도우 경고가 뜰 수 있습니다. "추가 정보 → 실행"을 누릅니다.
 
+## Code signing policy (코드 서명 정책)
+
+현재 배포본은 **코드 서명이 되어 있지 않습니다.** SignPath Foundation 의 오픈소스 무료 서명을 신청할 예정이며, 승인되면 아래 문구를 적용합니다.
+
+> Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)
+
+| 역할 | 담당 |
+|---|---|
+| Authors (작성자) | [temp-gitrepo](https://github.com/temp-gitrepo) |
+| Reviewers (검토자) | [temp-gitrepo](https://github.com/temp-gitrepo) |
+| Approvers (서명 승인자) | [temp-gitrepo](https://github.com/temp-gitrepo) |
+
+## Privacy (개인정보)
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+이 프로그램은 사용자가 요청하지 않으면 어떤 정보도 다른 시스템으로 보내지 않습니다. 네트워크 통신은 사용자가 실행한 git 명령(fetch·pull·push·clone 등)이 사용자가 지정한 원격 저장소와 하는 것뿐입니다. 설정과 오류 기록은 사용자 PC 에만 저장합니다.
+
 ## 라이선스
 
 [MIT](LICENSE). 실행 파일에 함께 들어가는 소프트웨어는 [docs/licenses](docs/licenses/THIRD_PARTY_NOTICES.txt) 를 봅니다.

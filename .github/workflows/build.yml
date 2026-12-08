@@ -1,0 +1,27 @@
+# 윈도우 실행 파일을 소스에서 자동으로 빌드한다. v 로 시작하는 태그를 올리거나, Actions 화면에서 직접 실행한다.
+# 결과는 실행 기록의 Artifacts 에서 받는다(릴리즈에 자동으로 게시하지 않는다).
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: python -m pip install PySide6==6.11.1 pyinstaller==6.21.0
+      - run: python tools/build_exe.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GitGui-windows
+          path: dist/GitGui
+          if-no-files-found: error
