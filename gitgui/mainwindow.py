@@ -46,7 +46,7 @@ class MainWindow(QMainWindow):
         self._repo_status_cache: dict = self._load_status_cache()   # normcase(경로) -> (색, 설명, 브랜치). 저장소 목록 상태 점용(파일에도 저장)
         self._ref_filter: dict = {}   # ref.full -> 로그 그래프에 포함할지(체크박스 상태)
         self._hl_ref, self._refs = "", []   # 강조 중인 브랜치(ref.full)와 마지막으로 읽은 ref 목록
-        self._before_hl, self._check_clicked = (None, 0), False
+        self._check_clicked = False
         self._current_commit: str | None = None   # 우측 파일 패널이 보여주는 커밋 해시
         self._current_op: str = ""   # 진행 중인 merge/rebase/cherry-pick ("" 면 없음)
 
@@ -1354,24 +1354,16 @@ class MainWindow(QMainWindow):
         if not ref:
             self._clear_highlight()
             return
-        if not self._hl_ref:   # 해제하면 돌아갈 자리(선택한 커밋, 스크롤)
-            c = self.log_model.commit_at(self.log_view.currentIndex().row())
-            self._before_hl = (c.hash if c else None, self.log_view.verticalScrollBar().value())
         self._hl_ref = ref.full
         self._apply_highlight()
         self._goto_commit(ref.target, QAbstractItemView.PositionAtCenter)
 
     def _clear_highlight(self):
+        """강조만 끈다. 로그의 선택·스크롤은 그대로 둔다."""
         if not self._hl_ref:
             return
         self._hl_ref = ""
         self._apply_highlight()
-        commit_hash, scroll = self._before_hl
-        for row in range(self.log_model.rowCount()):
-            if self.log_model.commit_at(row).hash == commit_hash:
-                self.log_view.selectRow(row)
-                break
-        self.log_view.verticalScrollBar().setValue(scroll)
 
     def _apply_highlight(self):
         tip = next((r.target for r in self._refs if r.full == self._hl_ref), "")
