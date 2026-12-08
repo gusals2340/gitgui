@@ -1,15 +1,16 @@
 # -*- coding: utf-8 -*-
-"""GitGui 앱 아이콘을 그려 gitgui/assets/ 에 저장한다(귀 늘어진 강아지 + 커밋 모양 이름표).
+"""GitGui 앱 아이콘을 그려 gitgui/assets/ 에 저장한다(살구색 곱슬털 강아지 + 니트 목둘레·갈색 조끼).
 
     python tools/make_icon.py
 
 결과: icon.png(256), icon_16/32/48/64/128.png, icon.ico. 아이콘 모양을 바꾸면 이 파일만 고치고 다시 돌린다.
 """
+import math
 import os
 import sys
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gitgui", "assets")
 
@@ -38,40 +39,77 @@ def draw(size: int = 512) -> QImage:
         p.drawEllipse(QPointF(0, 0), rx, ry)
         p.restore()
 
-    dark, brown, tan, cream = "#3b2418", "#8a5230", "#e8a85c", "#fff4e0"
-    # 늘어진 귀(머리 뒤) → 머리 → 이마 흰 줄 → 주둥이
-    oval(brown, 104, 248, 66, 142, 24)
-    oval(brown, 408, 248, 66, 142, -24)
-    oval(tan, 256, 262, 172, 164)
-    oval(cream, 256, 196, 34, 100)
-    oval(cream, 256, 340, 112, 84)
-    # 눈: 크고 까맣게 + 반짝이 두 개
-    for cx in (184, 328):
-        oval(dark, cx, 254, 34, 40)
-        oval("white", cx + 11, 238, 13, 13)
-        oval("white", cx - 10, 270, 6, 6)
-    # 볼터치
-    for cx in (130, 382):
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(255, 120, 150, 150))
-        p.drawEllipse(QPointF(cx, 322), 30, 19)
-    # 혀(입 선 뒤) → 코 → 입
-    oval("#ff7d93", 256, 388, 30, 36)
-    p.setPen(QPen(QColor("#e0556f"), 6, Qt.SolidLine, Qt.RoundCap))
-    p.drawLine(QPointF(256, 380), QPointF(256, 404))
-    oval(dark, 256, 306, 38, 27)
-    oval("white", 245, 296, 11, 7)
+    def fluff(color, x, y, rx, ry, bump=24, angle=0):
+        """가장자리에 둥근 털 뭉치를 둘러 곱슬곱슬하게 보이는 타원."""
+        p.save()
+        p.translate(x, y)
+        p.rotate(angle)
+        oval(color, 0, 0, rx, ry)
+        n = int(math.pi * (rx + ry) / bump)
+        for i in range(n):
+            t = 2 * math.pi * i / n
+            r = bump * (0.9, 0.65, 0.78)[i % 3]
+            oval(color, (rx - r * 0.35) * math.cos(t), (ry - r * 0.35) * math.sin(t), r, r)
+        p.restore()
+
+    def curls(color, points, width=7):
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(color), width, Qt.SolidLine, Qt.RoundCap))
+        for x, y, r, start in points:
+            p.drawArc(QRectF(x - r, y - r, 2 * r, 2 * r), start * 16, 120 * 16)
+
+    dark, ear, fur, light, cream = "#2a1c16", "#c2925f", "#dcb585", "#ecd3ad", "#fbefdb"
+    # 몸(바탕 밖으로 나가지 않게 자른다) + 갈색 조끼
+    clip = QPainterPath()
+    clip.addRoundedRect(QRectF(16, 16, 480, 480), 120, 120)
+    p.setClipPath(clip)
+    fluff(fur, 256, 450, 134, 80)
+    vest = QPainterPath(QPointF(182, 392))
+    vest.lineTo(330, 392)
+    vest.cubicTo(330, 450, 310, 480, 292, 496)
+    vest.lineTo(220, 496)
+    vest.cubicTo(202, 480, 182, 450, 182, 392)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor("#6b4332"))
+    p.drawPath(vest)
+    p.setPen(QPen(QColor("#8a5d47"), 6, Qt.DotLine, Qt.RoundCap))
+    for x in (218, 256, 294):
+        p.drawLine(QPointF(x, 414), QPointF(x, 492))
+    # 처진 털귀(머리 뒤) → 머리 → 정수리 털
+    fluff(ear, 108, 262, 56, 108, 26, 22)
+    fluff(ear, 404, 262, 56, 108, 26, -22)
+    fluff(fur, 256, 230, 146, 136, 28)
+    for x, y, r, ang in ((226, 100, 34, -20), (262, 88, 38, 5), (298, 104, 30, 30)):
+        fluff(light, x, y, r * 0.7, r, 16, ang)
+    fluff(light, 256, 190, 92, 62, 22)
+    # 눈 둘레 밝은 털 → 눈
+    for cx in (190, 322):
+        oval(dark, cx, 244, 25, 27)
+        oval("white", cx + 8, 235, 9, 9)
+        oval("white", cx - 8, 255, 4, 4)
+    # 주둥이: 양옆으로 퍼지는 밝은 수염
+    fluff(cream, 214, 322, 62, 44, 20, -14)
+    fluff(cream, 298, 322, 62, 44, 20, 14)
+    fluff(cream, 256, 300, 42, 40, 16)
+    # 코 + 입
+    oval(dark, 256, 296, 34, 25)
+    oval("#8d7d76", 246, 287, 11, 6)
     p.setBrush(Qt.NoBrush)
-    p.setPen(QPen(QColor(dark), 13, Qt.SolidLine, Qt.RoundCap))
-    p.drawLine(QPointF(256, 330), QPointF(256, 354))
-    p.drawArc(QRectF(200, 314, 56, 54), 200 * 16, 140 * 16)
-    p.drawArc(QRectF(256, 314, 56, 54), 200 * 16, 140 * 16)
-    # 목걸이 + 커밋 모양 이름표
-    p.setPen(QPen(QColor("#e5484d"), 26, Qt.SolidLine, Qt.RoundCap))
-    p.drawArc(QRectF(140, 300, 232, 142), 218 * 16, 104 * 16)
-    p.setPen(QPen(QColor("white"), 10))
-    p.setBrush(QColor("#3fb950"))
-    p.drawEllipse(QPointF(256, 452), 28, 28)
+    p.setPen(QPen(QColor(dark), 9, Qt.SolidLine, Qt.RoundCap))
+    p.drawLine(QPointF(256, 320), QPointF(256, 340))
+    p.drawArc(QRectF(216, 312, 40, 36), 215 * 16, 110 * 16)
+    p.drawArc(QRectF(256, 312, 40, 36), 215 * 16, 110 * 16)
+    # 흰 니트 목둘레
+    for i in range(9):
+        t = math.radians(150 - i * 15)
+        x, y = 256 + 132 * math.cos(t), 330 + 74 * math.sin(t)
+        oval("#fffaf0", x, y, 23, 23)
+        curls("#d8c9ad", [(x, y, 11, 200)], 6)
+    # 곱슬 털 결
+    curls("#b98a58", [(150, 190, 18, 40), (362, 190, 18, 20), (170, 140, 15, 60), (340, 138, 15, 0),
+                      (98, 250, 20, 200), (110, 310, 18, 220), (414, 250, 20, 220), (402, 310, 18, 200)])
+    curls("#d3b080", [(230, 150, 20, 30), (282, 152, 20, 40), (256, 120, 16, 20),
+                      (178, 322, 22, 190), (334, 322, 22, 230)])
     p.end()
     return img
 
