@@ -11,6 +11,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QProgressBar, QVBoxLayout, QWidget
 
+from . import __version__
 from .i18n import tr
 
 ICON_PATH = os.path.join(os.path.dirname(__file__), "assets", "icon.png")
@@ -26,7 +27,7 @@ class Splash(QWidget):
         lay.setSpacing(10)
         icon = QLabel()
         icon.setPixmap(QPixmap(ICON_PATH).scaled(96, 96, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        name = QLabel("GitGui")
+        name = QLabel(f"GitGui v{__version__}")
         font = name.font()
         font.setPointSize(font.pointSize() + 10)
         font.setBold(True)

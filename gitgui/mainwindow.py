@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QToolButton, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
-from . import i18n, splash
+from . import __version__, i18n, splash
 from .i18n import tr
 from . import theme
 from .gitclient import Cancelled, Commit, GitClient, GitError
@@ -65,6 +65,10 @@ class MainWindow(QMainWindow):
         if self.repo_list.count() == 0:   # 저장소를 열지 못했거나 목록에 올리지 않았어도 목록은 보여 준다
             self._populate_repo_list(self._recent_repos(), current=self.client.workdir if self.client else "",
                                      use_cache=True)
+
+    def show_about(self):
+        QMessageBox.about(self, tr("GitGui 정보"),
+                          f"<h2>GitGui v{__version__}</h2><p>" + tr("개인용 Git UI") + "</p>")
 
     # ------------------------------------------------------------- language
     def _change_language(self, code: str):
@@ -469,6 +473,9 @@ class MainWindow(QMainWindow):
             act.triggered.connect(lambda *_, c=code: self._change_language(c))
             lang_group.addAction(act)
             m_lang.addAction(act)
+
+        m_info = self.menuBar().addMenu(tr("정보"))
+        self._act(m_info, tr("GitGui 정보"), self.show_about)
 
         # 툴바: 아이콘 + 아래 글자(색만으로 구분하지 않게). 드롭다운(▾)은 관련 동작 묶음.
         tb = self.addToolBar("main")

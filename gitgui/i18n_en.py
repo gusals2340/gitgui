@@ -452,4 +452,7 @@ EN.update({
     "화면 만드는 중": "Building the window",
     "저장소 여는 중": "Opening the repository",
     "준비 완료": "Ready",
+    "정보": "About",
+    "GitGui 정보": "About GitGui",
+    "개인용 Git UI": "A personal Git UI",
 })

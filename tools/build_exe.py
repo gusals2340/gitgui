@@ -19,7 +19,22 @@ if os.path.isdir(_dll_dir):
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(ROOT, "gitgui", "assets")
 
+sys.path.insert(0, ROOT)
+from gitgui import __version__   # noqa: E402
+
+# 윈도우 파일 속성 > 자세히 탭에 보일 버전 정보
+_num = tuple(([int(x) for x in __version__.split(".")] + [0, 0, 0, 0])[:4])
+_version_file = os.path.join(ROOT, "build", "version_info.txt")
+os.makedirs(os.path.dirname(_version_file), exist_ok=True)
+_strings = {"ProductName": "GitGui", "FileDescription": "GitGui", "FileVersion": __version__,
+            "ProductVersion": __version__, "OriginalFilename": "GitGui.exe"}
+with open(_version_file, "w", encoding="utf-8") as f:
+    f.write("VSVersionInfo(ffi=FixedFileInfo(filevers=%r, prodvers=%r), kids=["
+            "StringFileInfo([StringTable('040904B0', [%s])]), VarFileInfo([VarStruct('Translation', [1033, 1200])])])"
+            % (_num, _num, ", ".join("StringStruct(%r, %r)" % kv for kv in _strings.items())))
+
 PyInstaller.__main__.run([
+    "--version-file", _version_file,
     os.path.join(ROOT, "run.py"),
     "--name", "GitGui",
     "--windowed",                                   # 검은 콘솔 창 없이
