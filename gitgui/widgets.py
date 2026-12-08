@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog,
                                QPlainTextEdit, QProgressBar, QPushButton,
                                QRadioButton, QSplitter,
                                QStyle, QStyledItemDelegate,
-                               QTableWidget, QTableWidgetItem, QToolTip,
+                               QTableView, QTableWidget, QTableWidgetItem, QToolTip,
                                QVBoxLayout, QWidget)
 
 from .i18n import tr
@@ -1452,6 +1452,28 @@ class RepoListWidget(QListWidget):
         e.accept()
         if path and target != src.data(Qt.UserRole + 2):
             QTimer.singleShot(0, lambda: self.repo_dropped.emit(path, target))   # 목록을 다시 그리기 전에 드롭 처리를 끝낸다
+
+
+class LogView(QTableView):
+    """커밋 로그 표. "그래프 / 메시지" 열이 작성자·날짜·커밋 열을 뺀 남는 폭을 모두 쓴다."""
+
+    MIN_MESSAGE = 560    # 창이 좁으면 메시지를 이만큼 지키고 뒤 열은 가로 스크롤로 본다
+    graph_min = 0        # 그래프 레인이 많을 때 필요한 최소 폭
+
+    def setModel(self, model):
+        super().setModel(model)
+        self.horizontalHeader().sectionResized.connect(
+            lambda col, _old, _new: col and self.fit_message_column())
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.fit_message_column()
+
+    def fit_message_column(self):
+        header = self.horizontalHeader()
+        others = sum(header.sectionSize(i) for i in range(1, header.count()))
+        width = self.viewport().width()
+        self.setColumnWidth(0, max(width - others, min(self.MIN_MESSAGE, width), self.graph_min))
 
 
 class GraphDelegate(QStyledItemDelegate):

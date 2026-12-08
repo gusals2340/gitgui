@@ -32,7 +32,7 @@ from .widgets import (CheckListDialog, CheckoutDialog, CloneDialog, ConflictReso
                       DiffPanel, GitignoreDialog, GraphDelegate, InteractiveRebaseDialog,
                       ProgressDialog, RemoteManagerDialog, RepoListWidget, RepoSettingsDialog, TextDialog,
                       WorktreeAddDialog, _parse_refs, action_icon, avatar_pixmap,
-                      REPO_CURRENT_ROLE)
+                      REPO_CURRENT_ROLE, LogView)
 from .workers import run_async, run_blocking
 
 
@@ -257,7 +257,7 @@ class MainWindow(QMainWindow):
         wrap_lay.addLayout(search_row)
 
         self.log_model = LogModel()
-        self.log_view = QTableView()
+        self.log_view = LogView()
         self.log_view.setModel(self.log_model)
         self.log_view.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.log_view.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -266,7 +266,6 @@ class MainWindow(QMainWindow):
         self.log_view.setAlternatingRowColors(True)
         self.log_delegate = GraphDelegate(self.log_model, self.log_view)
         self.log_view.setItemDelegateForColumn(0, self.log_delegate)
-        self.log_view.setColumnWidth(0, 560)
         self.log_view.setColumnWidth(1, 130)
         self.log_view.setColumnWidth(2, 130)
         self.log_view.selectionModel().selectionChanged.connect(self._log_selection)
@@ -1153,10 +1152,8 @@ class MainWindow(QMainWindow):
         self.log_model.set_commits(commits)
         self._refs = refs
         self._apply_highlight()
-        # 그래프 레인이 늘어나면 넓혀주되, 사용자가 줄여놓은 너비를 강제로 560 까지
-        # 되돌리지는 않는다(지금 너비를 바닥값으로 삼아 필요할 때만 키운다).
-        graph_min = self.log_model.graph_width * GraphDelegate.COL_W + 300
-        self.log_view.setColumnWidth(0, max(self.log_view.columnWidth(0), graph_min))
+        self.log_view.graph_min = self.log_model.graph_width * GraphDelegate.COL_W + 300
+        self.log_view.fit_message_column()
         self._populate_tree(refs, stashes)
         if commits:
             # 현재 위치(HEAD, 변경이 있으면 맨 위 '작업 트리' 행)를 골라 첫 줄에 오게 한다.
