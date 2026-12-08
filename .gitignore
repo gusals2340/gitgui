@@ -14,3 +14,10 @@ setup/windows/.gitgui_env.json
 setup/windows/.gitgui.pid
 .venv/
 setup/mac/.gitgui_env
+
+# 개인 작업 지침(로컬에만 둔다)
+CLAUDE.md
+
+# 작업 도구가 만드는 파일
+.serena/
+*.stackdump

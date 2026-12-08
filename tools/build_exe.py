@@ -7,6 +7,7 @@
 한 파일(--onefile)로 만들지 않는 이유: 실행할 때마다 압축을 풀어 시작이 느리고, 다시 시작 기능에 처리가 더 필요하다.
 """
 import os
+import shutil
 import sys
 
 import PyInstaller.__main__
@@ -45,3 +46,8 @@ PyInstaller.__main__.run([
     "--workpath", os.path.join(ROOT, "build"),
     "--specpath", os.path.join(ROOT, "build"),
 ])
+
+# 배포할 때 함께 가야 하는 라이선스 문서
+_dist = os.path.join(ROOT, "dist", "GitGui")
+shutil.copy(os.path.join(ROOT, "LICENSE"), _dist)
+shutil.copytree(os.path.join(ROOT, "docs", "licenses"), os.path.join(_dist, "licenses"), dirs_exist_ok=True)

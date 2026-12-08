@@ -114,6 +114,16 @@ python tools/build_exe.py
 - 만드는 PC 에는 PySide6 와 PyInstaller 가 있어야 합니다. 쓰는 PC 에는 git 만 있으면 됩니다.
 - 코드를 고친 뒤에는 다시 만들어야 반영됩니다.
 
+## 내려받아 쓰기(윈도우)
+
+1. 이 저장소의 Releases 에서 `GitGui-v1.0-windows.zip` 을 받아 압축을 풉니다.
+2. `GitGui\GitGui.exe` 를 실행합니다. PC 에 git 이 설치돼 있어야 합니다.
+3. 코드 서명이 없어 처음에 윈도우 경고가 뜰 수 있습니다. "추가 정보 → 실행"을 누릅니다.
+
+## 라이선스
+
+[MIT](LICENSE). 실행 파일에 함께 들어가는 소프트웨어는 [docs/licenses](docs/licenses/THIRD_PARTY_NOTICES.txt) 를 봅니다.
+
 ## 아직 없는 것 (다음 단계 후보)
 
 - (README 에 적어둔 후보는 모두 구현함)
