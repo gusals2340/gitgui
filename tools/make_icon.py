@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""GitGui 앱 아이콘을 그려 gitgui/assets/ 에 저장한다(웃는 얼굴 + 머리 위 브랜치).
+"""GitGui 앱 아이콘을 그려 gitgui/assets/ 에 저장한다(귀 늘어진 강아지 + 커밋 모양 이름표).
 
     python tools/make_icon.py
 
@@ -29,32 +29,49 @@ def draw(size: int = 512) -> QImage:
     p.setBrush(QBrush(g))
     p.drawRoundedRect(QRectF(16, 16, 480, 480), 120, 120)
 
-    # 머리 위 브랜치(안테나): 본줄기 + 옆가지, 끝에 동그란 커밋
-    p.setPen(QPen(QColor("white"), 20, Qt.SolidLine, Qt.RoundCap))
-    p.drawLine(QPointF(256, 190), QPointF(256, 96))
-    p.drawLine(QPointF(256, 150), QPointF(352, 104))
-    for (x, y, r, c) in ((256, 84, 30, "#3fb950"), (360, 98, 24, "#ff9f1c")):
-        p.setPen(QPen(QColor("white"), 12))
-        p.setBrush(QColor(c))
-        p.drawEllipse(QPointF(x, y), r, r)
+    def oval(color, x, y, rx, ry, angle=0):
+        p.save()
+        p.translate(x, y)
+        p.rotate(angle)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(0, 0), rx, ry)
+        p.restore()
 
-    # 눈: 흰자 + 눈동자 + 반짝이
-    p.setPen(Qt.NoPen)
-    for cx in (178, 334):
-        p.setBrush(QColor("white"))
-        p.drawEllipse(QPointF(cx, 262), 52, 62)
-        p.setBrush(QColor("#14284b"))
-        p.drawEllipse(QPointF(cx + 6, 272), 30, 38)
-        p.setBrush(QColor("white"))
-        p.drawEllipse(QPointF(cx + 16, 258), 10, 10)
-
-    # 볼터치 + 웃는 입
-    p.setBrush(QColor(255, 140, 170, 170))
-    p.drawEllipse(QPointF(110, 352), 34, 22)
-    p.drawEllipse(QPointF(402, 352), 34, 22)
+    dark, brown, tan, cream = "#3b2418", "#8a5230", "#e8a85c", "#fff4e0"
+    # 늘어진 귀(머리 뒤) → 머리 → 이마 흰 줄 → 주둥이
+    oval(brown, 104, 248, 66, 142, 24)
+    oval(brown, 408, 248, 66, 142, -24)
+    oval(tan, 256, 262, 172, 164)
+    oval(cream, 256, 196, 34, 100)
+    oval(cream, 256, 340, 112, 84)
+    # 눈: 크고 까맣게 + 반짝이 두 개
+    for cx in (184, 328):
+        oval(dark, cx, 254, 34, 40)
+        oval("white", cx + 11, 238, 13, 13)
+        oval("white", cx - 10, 270, 6, 6)
+    # 볼터치
+    for cx in (130, 382):
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 120, 150, 150))
+        p.drawEllipse(QPointF(cx, 322), 30, 19)
+    # 혀(입 선 뒤) → 코 → 입
+    oval("#ff7d93", 256, 388, 30, 36)
+    p.setPen(QPen(QColor("#e0556f"), 6, Qt.SolidLine, Qt.RoundCap))
+    p.drawLine(QPointF(256, 380), QPointF(256, 404))
+    oval(dark, 256, 306, 38, 27)
+    oval("white", 245, 296, 11, 7)
     p.setBrush(Qt.NoBrush)
-    p.setPen(QPen(QColor("#14284b"), 20, Qt.SolidLine, Qt.RoundCap))
-    p.drawArc(QRectF(200, 318, 112, 80), 200 * 16, 140 * 16)
+    p.setPen(QPen(QColor(dark), 13, Qt.SolidLine, Qt.RoundCap))
+    p.drawLine(QPointF(256, 330), QPointF(256, 354))
+    p.drawArc(QRectF(200, 314, 56, 54), 200 * 16, 140 * 16)
+    p.drawArc(QRectF(256, 314, 56, 54), 200 * 16, 140 * 16)
+    # 목걸이 + 커밋 모양 이름표
+    p.setPen(QPen(QColor("#e5484d"), 26, Qt.SolidLine, Qt.RoundCap))
+    p.drawArc(QRectF(140, 300, 232, 142), 218 * 16, 104 * 16)
+    p.setPen(QPen(QColor("white"), 10))
+    p.setBrush(QColor("#3fb950"))
+    p.drawEllipse(QPointF(256, 452), 28, 28)
     p.end()
     return img
 
