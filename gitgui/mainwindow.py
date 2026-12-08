@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QToolButton, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
-from . import i18n
+from . import i18n, splash
 from .i18n import tr
 from . import theme
 from .gitclient import Cancelled, Commit, GitClient, GitError
@@ -56,6 +56,7 @@ class MainWindow(QMainWindow):
         self._restore_geometry()
         self._restore_layout()
 
+        splash.stage(60, tr("저장소 여는 중"), until=95)
         target = start_path or self.settings.value("last_repo", "")
         if target:
             self.open_repo(target, silent=True)
@@ -88,7 +89,8 @@ class MainWindow(QMainWindow):
             QApplication.exit(75)
             return
         import subprocess
-        subprocess.Popen([sys.executable] + sys.argv)
+        # exe 로 빌드하면 argv[0] 이 실행 파일 자신이라 인자로 다시 넘기지 않는다.
+        subprocess.Popen([sys.executable] + sys.argv[1 if getattr(sys, "frozen", False) else 0:])
         QApplication.quit()
 
     # ---------------------------------------------------------------- theme

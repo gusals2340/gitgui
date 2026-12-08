@@ -10,8 +10,8 @@
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
-import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -757,18 +757,17 @@ class GitClient:
     def rebase_interactive(self, base: str, todo_text: str) -> str:
         """todo_text 로 git-rebase-todo 를 미리 정해서 'git rebase -i' 를 비대화형으로 돌린다.
 
-        GIT_SEQUENCE_EDITOR 에 todo_text 를 그대로 써넣고 종료하는 스크립트를 지정해,
-        실제 에디터 창을 띄우지 않고 우리가 이미 정한 pick/edit/squash/drop 순서를 적용한다.
+        GIT_SEQUENCE_EDITOR 를 "미리 쓴 목록 파일을 덮어쓰는 cp" 로 지정해, 실제 에디터 창을
+        띄우지 않고 우리가 이미 정한 pick/edit/squash/drop 순서를 적용한다. git 이 이 값을 sh 로
+        실행하므로 파이썬이 필요 없다(exe 로 빌드해도 동작).
         edit 로 멈추거나 충돌이 나면 그대로 반환되며, current_operation() 으로 감지해 보여준다.
         """
-        fd, script_path = tempfile.mkstemp(suffix=".py", prefix="gitgui_seqeditor_")
+        fd, todo_path = tempfile.mkstemp(suffix=".txt", prefix="gitgui_todo_")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write("import sys\n")
-                f.write(f"TODO = {todo_text!r}\n")
-                f.write("with open(sys.argv[1], 'w', encoding='utf-8') as g:\n    g.write(TODO)\n")
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+                f.write(todo_text)
             env = os.environ.copy()
-            env["GIT_SEQUENCE_EDITOR"] = f'"{sys.executable}" "{script_path}"'
+            env["GIT_SEQUENCE_EDITOR"] = "cp " + shlex.quote(todo_path.replace("\\", "/"))
             cmd = ["git", "-c", "core.quotepath=false", "-c", "color.ui=false", "rebase", "-i", base]
             proc = subprocess.run(
                 cmd, cwd=self.workdir, env=env,
@@ -778,7 +777,7 @@ class GitClient:
             return proc.stdout + proc.stderr
         finally:
             try:
-                os.remove(script_path)
+                os.remove(todo_path)
             except OSError:
                 pass
 

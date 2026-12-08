@@ -12,6 +12,7 @@ import threading
 
 from PySide6.QtCore import QEventLoop, QObject, QThread, QTimer, Signal
 
+from . import splash
 from .i18n import tr
 
 
@@ -149,11 +150,15 @@ def run_blocking(parent, fn, label, *, delay_ms=300, cancelable=False,
         dlg.finish()
         loop.quit()
 
+    # 앱이 뜨는 중이면 팝업을 따로 띄우지 않고 시작 화면에 진행 상태를 보여준다.
+    starting = splash.active is not None
+    splash.operation(label)
     thread = run_async(parent, fn, on_done=_done,
-                       on_progress=dlg.update_line if use_line else None,
-                       on_step=dlg.update_step if use_step else None)
+                       on_progress=(splash.note if starting else dlg.update_line) if use_line else None,
+                       on_step=(splash.step if starting else dlg.update_step) if use_step else None)
     dlg.canceled.connect(thread.gg_task.cancel)
-    timer.start(delay_ms)
+    if not starting:
+        timer.start(delay_ms)
     if "ok" not in result:
         loop.exec()
     dlg.deleteLater()

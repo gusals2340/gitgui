@@ -100,6 +100,16 @@ python run.py [저장소_경로]
 | 같은 브랜치 한 번 더 클릭 | 강조를 끄고, 강조 전에 보던 커밋·스크롤 위치로 복귀 |
 | 체크박스 클릭 | 그래프에서 보이기·숨기기(저장소별로 기억, 처음에는 모두 체크) |
 
+## 실행 파일(exe) 만들기
+
+```powershell
+python tools/build_exe.py
+```
+
+- 결과는 `dist/GitGui/GitGui.exe` 입니다. `dist/GitGui` 폴더를 통째로 옮겨서 씁니다(약 110MB).
+- 만드는 PC 에는 PySide6 와 PyInstaller 가 있어야 합니다. 쓰는 PC 에는 git 만 있으면 됩니다.
+- 코드를 고친 뒤에는 다시 만들어야 반영됩니다.
+
 ## 아직 없는 것 (다음 단계 후보)
 
 - (README 에 적어둔 후보는 모두 구현함)
@@ -113,6 +123,7 @@ setup/windows/        윈도우 설치·실행·종료 메뉴(gitgui.bat → git
 setup/mac/            맥 설치·실행·종료 메뉴(gitgui.command → gitgui_mac.sh)
 gitgui/
   app.py              QApplication 부트스트랩 · 앱 아이콘 설정
+  splash.py           시작 화면(아이콘·이름·진행률)
   assets/             앱 아이콘(icon*.png, icon.ico) — `tools/make_icon.py` 로 다시 만든다
   i18n.py             화면 문구 번역 tr() · 언어 저장/복원 (영어 사전은 i18n_en.py)
   gitclient.py        git subprocess 래퍼 + dataclass (GitClient / Commit / Ref / RepoStatus …)

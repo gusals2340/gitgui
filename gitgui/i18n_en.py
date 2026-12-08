@@ -448,4 +448,8 @@ EN.update({
     "복사했습니다: {}": "Copied: {}",
     "선택한 파일 커밋": "Commit selected files",
     "커밋 메시지 (파일 {}개):\n": "Commit message ({} files):\n",
+    "프로그램 불러오는 중": "Loading the program",
+    "화면 만드는 중": "Building the window",
+    "저장소 여는 중": "Opening the repository",
+    "준비 완료": "Ready",
 })
