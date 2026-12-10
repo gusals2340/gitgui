@@ -7,7 +7,7 @@ import datetime as _dt
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 
 from .i18n import tr
-from .widgets import status_icon
+from .widgets import _parse_refs, status_icon
 
 
 # --------------------------------------------------------------------- graph
@@ -19,10 +19,19 @@ def build_graph(commits: list) -> int:
       passthru      : 이 행을 세로로 통과하는 (노드와 무관한) 컬럼 목록
       child_lanes   : 위쪽(자식)에서 이 노드로 들어오는 컬럼 목록
       parent_lanes  : 이 노드에서 아래쪽(부모)으로 나가는 컬럼 목록
+      color         : 노드의 색 번호. 새 줄기가 시작되거나 브랜치가 가리키는 커밋부터 새 번호를 쓴다
+      colors_in/out : 이 행 위쪽/아래쪽 선의 {컬럼: 색 번호}
     반환값: 전체에서 사용된 최대 컬럼 수(+1) — 그래프 폭 계산용.
     """
     lanes = []          # lanes[col] = 다음에 이 컬럼에서 만나길 기대하는 커밋 해시 (또는 None)
+    colors = {}         # colors[col] = 그 컬럼을 지나는 선의 색 번호
     max_idx = 0
+    used = 0            # 지금까지 나눠 준 색 수
+
+    def new_color():
+        nonlocal used
+        used += 1
+        return used - 1
 
     def alloc():
         for idx, v in enumerate(lanes):
@@ -38,6 +47,14 @@ def build_graph(commits: list) -> int:
         c.lane = node
         c.has_child = bool(my)   # 위에서 이어지는 자식이 없으면(맨 위 끝 커밋) 위쪽 선을 그리지 않는다
         c.child_lanes = [x for x in my if x != node]
+
+        c.colors_in = dict(colors)
+        if not c.hash:                          # '작업 트리' 가상 행은 색을 쓰지 않는다
+            c.color = 0
+        elif not my or any(k != "tag" for _, k in _parse_refs(c.refs)):
+            c.color = new_color()
+        else:
+            c.color = colors[node]
 
         # 2) 노드와 무관하게 위→아래로 지나가는 레인
         c.passthru = [i for i, v in enumerate(lanes)
@@ -56,11 +73,15 @@ def build_graph(commits: list) -> int:
             elif pi == 0 and lanes[node] is None:
                 col = node
                 lanes[node] = p
+                colors[node] = c.color
             else:
                 col = alloc()
                 lanes[col] = p
+                colors[col] = c.color if pi == 0 else new_color()
             if col not in c.parent_lanes:
                 c.parent_lanes.append(col)
+        # 첫 번째 부모로 가는 선은 내 색, 병합해 온 부모로 가는 선은 그쪽 줄기의 색
+        c.colors_out = {col: c.color if i == 0 else colors[col] for i, col in enumerate(c.parent_lanes)}
 
         while lanes and lanes[-1] is None:
             lanes.pop()

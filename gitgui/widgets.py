@@ -1538,8 +1538,8 @@ class GraphDelegate(QStyledItemDelegate):
         def lane_x(col):
             return cx0 + col * self.COL_W + self.COL_W / 2
 
-        def color(col):
-            c = QColor(LANE_COLORS[col % len(LANE_COLORS)])
+        def color(index):
+            c = QColor(LANE_COLORS[index % len(LANE_COLORS)])
             if self.highlight:
                 c.setAlpha(60)   # 강조 중에는 다른 선을 흐리게
             return c
@@ -1575,20 +1575,20 @@ class GraphDelegate(QStyledItemDelegate):
         # 통과 레인
         for col in commit.passthru:
             x = lane_x(col)
-            line(("pass", col), faint_pen if col == faint_lane else QPen(color(col), 2), x, r.top(), x, r.bottom())
+            line(("pass", col), faint_pen if col == faint_lane else QPen(color(commit.colors_in[col]), 2), x, r.top(), x, r.bottom())
 
         nx = lane_x(commit.lane)
         # 위쪽(자식)에서 들어오는 선
         for col in commit.child_lanes:
-            line(("in", col), QPen(color(col), 2), lane_x(col), r.top(), nx, midy)
+            line(("in", col), QPen(color(commit.colors_in[col]), 2), lane_x(col), r.top(), nx, midy)
         # 노드 위 절반(자식 방향으로 이어지는 세로선)
         if getattr(commit, "has_child", True):   # 자식이 없는 끝 커밋은 위로 선이 이어지면 안 된다
-            line("up", faint_pen if getattr(commit, "faint_up", False) else QPen(color(commit.lane), 2),
+            line("up", faint_pen if getattr(commit, "faint_up", False) else QPen(color(commit.colors_in[commit.lane]), 2),
                  nx, r.top(), nx, midy)
         # 아래쪽(부모)으로 나가는 선
         uncommitted = commit.hash == ""   # '작업 트리' 가상 행
         for col in commit.parent_lanes:
-            line(("out", col), faint_pen if uncommitted else QPen(color(col), 2), nx, midy, lane_x(col), r.bottom())
+            line(("out", col), faint_pen if uncommitted else QPen(color(commit.colors_out[col]), 2), nx, midy, lane_x(col), r.bottom())
 
         # 고른 브랜치: 옅은 후광 위에 굵은 선
         halo = theme.qc("hl_line")
@@ -1608,8 +1608,8 @@ class GraphDelegate(QStyledItemDelegate):
             painter.setPen(QPen(theme.qc("hl_line"), 3))
             painter.setBrush(theme.qc("surface"))
         else:
-            painter.setPen(QPen(color(commit.lane).darker(130), 1))
-            painter.setBrush(color(commit.lane))
+            painter.setPen(QPen(color(commit.color).darker(130), 1))
+            painter.setBrush(color(commit.color))
         painter.drawEllipse(QPointF(nx, midy), radius, radius)
 
         # refs 배지 + 메시지. 로그 전체의 그래프 폭이 아니라 이 행에 그려진 가장 오른쪽 선 바로 옆에서 시작한다.

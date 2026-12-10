@@ -404,7 +404,11 @@ class GitClient:
         elif refs:
             args.extend(refs)
             args.append("--")
-        return self._parse_commits(self._run(*args, check=False))
+        commits = self._parse_commits(self._run(*args, check=False))
+        # 공통 조상이 없는 히스토리가 섞이면 첫 커밋(부모 없음)들을 맨 아래로 내린다. 그러면 먼저 나온 줄기가
+        # 끝까지 열려 있어, 다른 히스토리가 같은 칸에 이어 붙지 않고 옆 칸에 그려진다.
+        return ([c for c in commits if c.parents] +
+                [c for c in commits if not c.parents][::-1])
 
     def commits_between(self, base: str, tip: str = "HEAD") -> list:
         """base(제외) ~ tip 사이 커밋, 과거 -> 최신 순(인터랙티브 리베이스 목록용)."""
